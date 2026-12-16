@@ -19,9 +19,12 @@ type ConvergeRun struct {
 	TotalResourceCount   *int
 	UpdatedResourceCount *int
 	RunList              json.RawMessage
-	Resources            json.RawMessage
+	Resources            json.RawMessage // nil in ListByNode's results
 	Error                json.RawMessage
-	RawMessage           json.RawMessage
+	// RawMessage is the latest data-collector message for the run, as
+	// received. It's nil in ListByNode's results, when the org's retention
+	// settings dropped it, and on ingest when they say to store none.
+	RawMessage json.RawMessage
 }
 
 // RunStore manages the converge_runs table.
@@ -54,7 +57,7 @@ func (s *RunStore) Upsert(ctx context.Context, r ConvergeRun) error {
 	`,
 		r.RunID, r.Org, r.NodeName, r.Status, r.StartTime, r.EndTime,
 		r.TotalResourceCount, r.UpdatedResourceCount,
-		r.RunList, r.Resources, r.Error, r.RawMessage,
+		r.RunList, r.Resources, r.Error, nullableJSON(r.RawMessage),
 	)
 	if err != nil {
 		return fmt.Errorf("store: upsert converge run: %w", err)
@@ -85,7 +88,9 @@ func (s *RunStore) Get(ctx context.Context, runID string) (*ConvergeRun, error) 
 	return &r, nil
 }
 
-// ListByNode returns runs for org/node, most recent first, up to limit.
+// ListByNode returns runs for org/node, most recent first, up to limit
+// (50 if limit is 0 or less). It leaves out each run's Resources and
+// RawMessage, which can be a megabyte a run; Get returns them.
 func (s *RunStore) ListByNode(ctx context.Context, org, node string, limit int) ([]ConvergeRun, error) {
 	if limit <= 0 {
 		limit = 50
@@ -93,7 +98,7 @@ func (s *RunStore) ListByNode(ctx context.Context, org, node string, limit int) 
 	rows, err := s.db.Pool.Query(ctx, `
 		SELECT run_id, org, node_name, status, start_time, end_time,
 		       total_resource_count, updated_resource_count,
-		       run_list, resources, error, raw_message
+		       run_list, error
 		  FROM converge_runs
 		 WHERE org = $1 AND node_name = $2
 		 ORDER BY start_time DESC
@@ -110,11 +115,20 @@ func (s *RunStore) ListByNode(ctx context.Context, org, node string, limit int) 
 		if err := rows.Scan(
 			&r.RunID, &r.Org, &r.NodeName, &r.Status, &r.StartTime, &r.EndTime,
 			&r.TotalResourceCount, &r.UpdatedResourceCount,
-			&r.RunList, &r.Resources, &r.Error, &r.RawMessage,
+			&r.RunList, &r.Error,
 		); err != nil {
 			return nil, fmt.Errorf("store: scan converge run: %w", err)
 		}
 		out = append(out, r)
 	}
 	return out, rows.Err()
+}
+
+// nullableJSON returns nil for an empty value, so it's stored as SQL NULL
+// rather than as JSON.
+func nullableJSON(v json.RawMessage) any {
+	if len(v) == 0 {
+		return nil
+	}
+	return v
 }

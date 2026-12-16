@@ -32,20 +32,39 @@ profileStoragePath: "/data/profiles"
 # -- s3 backend only (profileStorage: s3). Works against AWS S3 or any
 # S3-compatible service (set s3.endpoint for the latter). Credentials come
 # from the AWS SDK's default credential chain (env vars, shared config, or
-# an IAM-equivalent role) -- there are no custom credential flags in this
-# chart or the binary; if your S3-compatible service needs static keys,
-# source AWS_ACCESS_KEY_ID/AWS_SECRET_ACCESS_KEY from existingSecret.
+# an IAM-equivalent role). For a service that needs a static key pair, set
+# accessKeyId and secretAccessKey below (both or neither); the chart puts
+# them in its Secret as AWS_ACCESS_KEY_ID/AWS_SECRET_ACCESS_KEY. With
+# existingSecret, put those two keys in that Secret instead.
 s3:
   bucket: ""
   endpoint: "" # custom endpoint for a non-AWS S3-compatible service
   region: "" # the AWS SDK requires a value even for an on-prem service;
              # use whatever your S3-compatible service expects (e.g. us-east-1)
+  accessKeyId: ""
+  secretAccessKey: "" # secret
+  # The AWS SDK adds CRC32 checksums to uploads by default (since early
+  # 2025), which some S3-compatible services reject. "when_required" turns
+  # that off (the SDK's older behavior). Empty leaves the SDK's default.
+  # Rendered as AWS_REQUEST_CHECKSUM_CALCULATION and
+  # AWS_RESPONSE_CHECKSUM_VALIDATION.
+  requestChecksumCalculation: "" # "when_supported" or "when_required"
+  responseChecksumValidation: "" # "when_supported" or "when_required"
 
 # -- GET /_stats (Prometheus text exposition) HTTP Basic auth. Leave both
 # empty to accept the binary's own default behavior for an unset password.
 stats:
   user: ""
   password: "" # secret; set here or via existingSecret's CINC_COLLECTOR_STATS_PASSWORD
+
+# -- How often each replica prunes reports under the orgs' retention
+# settings, as a Go duration ("1h", "30m"). "0" turns the pruner off. The
+# settings are per org, made in cinc-dashboard's Admin page, over
+# PUT /api/v0/retention, or with `cinc-collector retention set`; an org with
+# none keeps everything. Several replicas pruning at once is safe. Rendered
+# as CINC_COLLECTOR_RETENTION_INTERVAL; set it to null to use the binary's
+# own default (1h).
+retentionInterval: "1h"
 
 # -- These four have no environment-variable form in the binary itself
 # (deliberately kept off ConfigMap/Secret-driven config) -- the chart passes
@@ -56,9 +75,9 @@ shutdownDelay: "0s" # how long to fail /_status before actually stopping, for
                      # a load balancer to notice and drain traffic first
 shutdownTimeout: "30s" # how long in-flight requests get to finish after that
 
-# Use an externally-managed Secret instead of dbDsn/stats.password above.
-# Must contain CINC_COLLECTOR_DB_DSN, and optionally
-# CINC_COLLECTOR_STATS_PASSWORD and S3 credentials.
+# Use an externally-managed Secret instead of dbDsn/stats.password/the s3
+# key pair above. Must contain CINC_COLLECTOR_DB_DSN, and optionally
+# CINC_COLLECTOR_STATS_PASSWORD, AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY.
 existingSecret: ""
 
 service:

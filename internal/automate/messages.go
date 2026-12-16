@@ -58,6 +58,12 @@ type RunConvergeMessage struct {
 
 // Resource is one entry in a run_converge message's "resources" array.
 // Note "duration" and "delta" are strings on the wire, not numbers.
+//
+// IgnoreFailure is kept as sent: chef/chef's run_end_message.rb sends the
+// resource's ignore_failure property unchanged, and resource.rb allows
+// true, false, :quiet and "quiet", so it arrives as a boolean or as the
+// string "quiet". Decoding it as a bool failed every converge report from a
+// node with an `ignore_failure :quiet` resource.
 type Resource struct {
 	Type            string          `json:"type"`
 	Name            string          `json:"name"`
@@ -66,7 +72,7 @@ type Resource struct {
 	Before          json.RawMessage `json:"before"`
 	Duration        string          `json:"duration"`
 	Delta           string          `json:"delta"`
-	IgnoreFailure   bool            `json:"ignore_failure"`
+	IgnoreFailure   json.RawMessage `json:"ignore_failure"`
 	Result          string          `json:"result"`
 	Status          string          `json:"status"` // updated | up-to-date | skipped | failed | unprocessed
 	CookbookName    string          `json:"cookbook_name,omitempty"`
@@ -78,28 +84,40 @@ type Resource struct {
 }
 
 // RunError describes a run-level or resource-level exception.
+//
+// Description is kept as sent: chef/chef's run_end_message.rb fills it from
+// the data collector's error_description, a Chef::Formatters::ErrorDescription
+// rendered for_json as {"title": ..., "sections": [...]}, or {} when no
+// formatter described the error. It is an object, never a string.
 type RunError struct {
-	Class       string   `json:"class"`
-	Message     string   `json:"message"`
-	Backtrace   []string `json:"backtrace"`
-	Description string   `json:"description"`
+	Class       string          `json:"class"`
+	Message     string          `json:"message"`
+	Backtrace   []string        `json:"backtrace"`
+	Description json.RawMessage `json:"description"`
 }
 
 // ComplianceReport is the payload InSpec's "automate" reporter plugin POSTs
 // to the data-collector endpoint for a compliance scan.
+//
+// Status and StatusMessage are set only on the report chef-client makes up
+// when InSpec couldn't run at all, such as when a profile can't be fetched
+// or isn't a profile: chef/chef's compliance/runner.rb failed_report sends
+// "status": "failed", the error as "status_message", and no profiles.
 type ComplianceReport struct {
-	Type        string          `json:"type"` // always "inspec_report"
-	Platform    Platform        `json:"platform"`
-	Profiles    []Profile       `json:"profiles"`
-	Statistics  Statistics      `json:"statistics"`
-	Version     string          `json:"version"`
-	EndTime     string          `json:"end_time"`
-	NodeUUID    string          `json:"node_uuid"`
-	ReportUUID  string          `json:"report_uuid"`
-	NodeName    string          `json:"node_name,omitempty"`
-	Environment string          `json:"environment,omitempty"`
-	JobUUID     string          `json:"job_uuid,omitempty"`
-	Passthrough json.RawMessage `json:"passthrough,omitempty"`
+	Type          string          `json:"type"` // always "inspec_report"
+	Status        string          `json:"status,omitempty"`
+	StatusMessage string          `json:"status_message,omitempty"`
+	Platform      Platform        `json:"platform"`
+	Profiles      []Profile       `json:"profiles"`
+	Statistics    Statistics      `json:"statistics"`
+	Version       string          `json:"version"`
+	EndTime       string          `json:"end_time"`
+	NodeUUID      string          `json:"node_uuid"`
+	ReportUUID    string          `json:"report_uuid"`
+	NodeName      string          `json:"node_name,omitempty"`
+	Environment   string          `json:"environment,omitempty"`
+	JobUUID       string          `json:"job_uuid,omitempty"`
+	Passthrough   json.RawMessage `json:"passthrough,omitempty"`
 }
 
 // Platform identifies the scanned target.
@@ -114,7 +132,10 @@ type Statistics struct {
 	Duration float64 `json:"duration"`
 }
 
-// Profile is one InSpec profile's results within a report.
+// Profile is one InSpec profile's results within a report. InSpec sets its
+// Status to "loaded", "skipped" (the platform isn't supported; why is in
+// SkipMessage), or "failed" (it couldn't be loaded, and none of its controls
+// ran; why is in StatusMessage).
 type Profile struct {
 	Name           string          `json:"name"`
 	Version        string          `json:"version,omitempty"`

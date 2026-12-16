@@ -35,6 +35,25 @@ SereneDB's full-text search is IResearch-backed. On startup it warns if `vm.max_
 sudo sysctl -w vm.max_map_count=262144
 ```
 
+### Sizing and report retention
+
+The collector deletes nothing unless an org's retention settings say to (cinc-dashboard's Admin page, `PUT /api/v0/retention`, or `cinc-collector retention set`; see `docs/API.md`). Without them, storage grows with every report: a fleet of 100,000 nodes converging every 30 minutes adds 2 to 5 TB a day, mostly each run's `raw_message`.
+
+With retention set, storage is bounded by nodes × `keep_per_node` × row size, for each table (plus whatever `max_age_days` lets through when `keep_per_node` is 0). A converge run's row is a small summary, its `resources`, and its `raw_message`: the whole `run_converge` message, node object included, 0.5 to 1 MB on a real node. `raw_messages` is the setting for that largest part:
+
+- `all`: nodes × `keep_per_node` × (summary + resources + raw message).
+- `latest`: nodes × `keep_per_node` × (summary + resources), plus nodes × one raw message (about 100 GB for 100,000 nodes at 1 MB).
+- `none`: nodes × `keep_per_node` × (summary + resources).
+
+`resources` stays on every run kept, so `keep_per_node` still matters with `none`. Compliance reports are smaller, and compliance usually needs only each node's current report: `compliance_reports.keep_per_node: 1`. Measure an org's average sizes before choosing:
+
+```sql
+SELECT count(*), avg(length(raw_message::text)), avg(length(resources::text))
+  FROM converge_runs WHERE org = 'acme';
+```
+
+Each replica runs the pruner every `-retention-interval` (`CINC_COLLECTOR_RETENTION_INTERVAL`, Helm `retentionInterval`; default `1h`, `0` turns it off), the first pass about a minute after it starts. Deletes go 1,000 rows a statement, so a first pass over a large table runs as many short statements rather than one long one; replicas pruning at once share the work. How soon SereneDB gives a deleted row's disk space back hasn't been measured, so watch the volume after a first large pass. Each pass logs one INFO line per org with its counts (`retention: pruned`), or an ERROR line, and records itself as the org's `last_prune`.
+
 ### Search consistency
 
 The inverted index backing `GET /api/v0/compliance/search` is near-real-time, not immediately consistent (a default `refresh_interval` of about 1 second). A compliance report ingested and immediately searched for may not appear in search results for up to roughly a second. Design any "just happened" UI around this (e.g. polling briefly, or reading the node/report detail endpoints directly rather than search, right after ingest).
@@ -42,7 +61,7 @@ The inverted index backing `GET /api/v0/compliance/search` is near-real-time, no
 ## Blob storage
 
 - **Local filesystem** (`-profile-storage=local`, the default): fine for a single-node/dev deployment; durability is whatever the underlying disk/volume provides.
-- **S3-compatible** (`-profile-storage=s3`): point `-s3-bucket`/`-s3-endpoint`/`-s3-region` at AWS S3 or any S3-compatible service you self-host. Credentials come from the AWS SDK's default credential chain (environment variables, shared config, IAM role) — there are no custom credential flags.
+- **S3-compatible** (`-profile-storage=s3`): point `-s3-bucket`/`-s3-endpoint`/`-s3-region` at AWS S3 or any S3-compatible service you self-host. Credentials come from the AWS SDK's default credential chain (environment variables, shared config, IAM role) — there are no custom credential flags. The Helm chart sets `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY` from `s3.accessKeyId`/`s3.secretAccessKey` for a service that needs a static key pair. If an S3-compatible service rejects uploads after an AWS SDK upgrade, set `AWS_REQUEST_CHECKSUM_CALCULATION=when_required` and `AWS_RESPONSE_CHECKSUM_VALIDATION=when_required` (the chart's `s3.requestChecksumCalculation`/`s3.responseChecksumValidation`).
 
 Note: MinIO's Community Edition stopped publishing usable public Docker images at some point in 2026 (Community Edition became source-distribution-only); it is not bundled in `dev/docker-compose.yml` for this reason. If you want to exercise the S3 backend locally, point `-s3-endpoint` at whatever S3-compatible service you have available.
 

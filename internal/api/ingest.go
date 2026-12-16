@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -12,17 +13,7 @@ import (
 )
 
 func (a *API) registerIngestRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("POST /data-collector/v0", a.requireAuth(a.handleIngest))
-}
-
-// requireAuth wraps next with bearer-token auth, or runs it unauthenticated
-// if no token store was configured (e.g. in tests exercising a single
-// handler directly).
-func (a *API) requireAuth(next http.HandlerFunc) http.HandlerFunc {
-	if a.auth == nil {
-		return next
-	}
-	return a.auth.Require(next)
+	mux.HandleFunc("POST /data-collector/v0", a.require(auth.ReportsWrite, a.handleIngest))
 }
 
 // handleIngest accepts a Chef Automate data-collector message: a
@@ -42,15 +33,21 @@ func (a *API) handleIngest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	var kindName string
 	switch kind {
 	case automate.KindRunStart:
-		err = a.ingestRunStart(r, raw)
+		kindName, err = "run_start", a.ingestRunStart(r, raw)
 	case automate.KindRunConverge:
-		err = a.ingestRunConverge(r, raw)
+		kindName, err = "run_converge", a.ingestRunConverge(r, raw)
 	case automate.KindComplianceReport:
-		err = a.ingestComplianceReport(r, raw)
+		kindName, err = "inspec_report", a.ingestComplianceReport(r, raw)
 	}
 	if err != nil {
+		// The client only ever sees "failed to store message", so this log
+		// line is the one place the real cause (a payload this collector
+		// can't decode, a database error) shows up. Neither carries the
+		// token or the DSN.
+		slog.Error("ingest: failed to store message", "kind", kindName, "error", err)
 		writeError(w, http.StatusInternalServerError, "failed to store message")
 		return
 	}
@@ -82,8 +79,18 @@ func (a *API) ingestRunStart(r *http.Request, raw []byte) error {
 		NodeName:   msg.NodeName,
 		Status:     "started",
 		StartTime:  parseTimeOr(msg.StartTime, time.Now()),
-		RawMessage: raw,
+		RawMessage: a.rawToStore(r, org, raw),
 	})
+}
+
+// rawToStore returns the raw message to store with a run in org: raw, or
+// nil when org's retention settings keep none (raw_messages "none"). The
+// setting comes from an in-memory cache, not a database read per message.
+func (a *API) rawToStore(r *http.Request, org string, raw []byte) []byte {
+	if a.opts.RetentionCache.RawMessages(r.Context(), org) == store.RawMessagesNone {
+		return nil
+	}
+	return raw
 }
 
 func (a *API) ingestRunConverge(r *http.Request, raw []byte) error {
@@ -129,7 +136,7 @@ func (a *API) ingestRunConverge(r *http.Request, raw []byte) error {
 		RunList:              msg.RunList,
 		Resources:            resources,
 		Error:                errJSON,
-		RawMessage:           raw,
+		RawMessage:           a.rawToStore(r, org, raw),
 	}); err != nil {
 		return err
 	}
@@ -173,12 +180,7 @@ func (a *API) ingestComplianceReport(r *http.Request, raw []byte) error {
 		return err
 	}
 	counts := rep.Counts()
-	status := "passed"
-	if counts.Failed > 0 {
-		status = "failed"
-	} else if counts.Passed == 0 && counts.Skipped > 0 {
-		status = "skipped"
-	}
+	status := rep.OverallStatus()
 
 	reportID := rep.ReportUUID
 	endTime := parseTimePtr(&rep.EndTime)

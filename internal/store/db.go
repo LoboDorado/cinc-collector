@@ -9,6 +9,7 @@ package store
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -32,6 +33,7 @@ func Open(ctx context.Context, dsn string, maxConns int32) (*DB, error) {
 	}
 
 	var pool *pgxpool.Pool
+	var lastErr error
 	backoff := 500 * time.Millisecond
 	const maxBackoff = 10 * time.Second
 	for {
@@ -45,9 +47,21 @@ func Open(ctx context.Context, dsn string, maxConns int32) (*DB, error) {
 			}
 			pool.Close()
 		}
+		// Say why each attempt failed. Otherwise a wrong password or a
+		// firewalled host looks exactly like a slow start until the caller
+		// gives up. A failure caused by ctx ending is not a reason, so it
+		// doesn't replace the last real one. pgx's errors name the user and
+		// host but never the password.
+		if ctx.Err() == nil {
+			lastErr = err
+			slog.Warn("store: cannot connect to the database, retrying", "error", err, "retry_in", backoff)
+		}
 
 		select {
 		case <-ctx.Done():
+			if lastErr != nil {
+				return nil, fmt.Errorf("store: connect to db: %w (last error: %v)", ctx.Err(), lastErr)
+			}
 			return nil, fmt.Errorf("store: connect to db: %w", ctx.Err())
 		case <-time.After(backoff):
 		}

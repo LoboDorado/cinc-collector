@@ -17,6 +17,16 @@ data:
   {{- if .Values.s3.region }}
   CINC_COLLECTOR_S3_REGION: {{ .Values.s3.region | quote }}
   {{- end }}
+  {{- with .Values.s3.requestChecksumCalculation }}
+  AWS_REQUEST_CHECKSUM_CALCULATION: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.s3.responseChecksumValidation }}
+  AWS_RESPONSE_CHECKSUM_VALIDATION: {{ . | quote }}
+  {{- end }}
+  {{- end }}
+  {{- /* Not `default`: it would turn a bare 0 (pruner off) into the default. */}}
+  {{- if not (kindIs "invalid" .Values.retentionInterval) }}
+  CINC_COLLECTOR_RETENTION_INTERVAL: {{ .Values.retentionInterval | toString | quote }}
   {{- end }}
   {{- if .Values.stats.user }}
   CINC_COLLECTOR_STATS_USER: {{ .Values.stats.user | quote }}

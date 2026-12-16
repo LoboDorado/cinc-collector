@@ -1,0 +1,69 @@
+{
+  "chef_server_fqdn": "chef.example.com",
+  "entity_uuid": null,
+  "expanded_run_list": null,
+  "id": "33333333-3333-3333-3333-333333333333",
+  "message_version": "1.1.0",
+  "message_type": "run_converge",
+  "node": {
+    "name": "web02.example.com",
+    "chef_environment": "_default",
+    "json_class": "Chef::Node",
+    "automatic": {"platform": "redhat", "platform_family": "rhel", "platform_version": "9.6"},
+    "normal": {},
+    "chef_type": "node",
+    "default": {},
+    "override": {},
+    "run_list": []
+  },
+  "node_name": "web02.example.com",
+  "organization_name": "acme",
+  "resources": [
+    {
+      "type": "execute",
+      "name": "false",
+      "id": "false",
+      "after": {},
+      "before": {},
+      "duration": "3",
+      "delta": "",
+      "ignore_failure": false,
+      "result": "run",
+      "status": "failed",
+      "cookbook_name": "base",
+      "cookbook_version": "1.0.0",
+      "recipe_name": "default",
+      "error_message": "Expected process to exit with [0], but received '1'",
+      "error": {
+        "class": "Mixlib::ShellOut::ShellCommandFailed",
+        "message": "Expected process to exit with [0], but received '1'",
+        "backtrace": ["/opt/chef/embedded/lib/ruby/gems/mixlib-shellout/lib/mixlib/shellout.rb:290:in 'invalid!'"],
+        "description": {
+          "title": "Error executing action `run` on resource 'execute[false]'",
+          "sections": [{"Mixlib::ShellOut::ShellCommandFailed": "Expected process to exit with [0], but received '1'"}]
+        }
+      }
+    }
+  ],
+  "run_id": "33333333-3333-3333-3333-333333333333",
+  "run_list": [],
+  "cookbooks": {},
+  "policy_name": null,
+  "policy_group": null,
+  "start_time": "2026-06-30T12:00:00Z",
+  "end_time": "2026-06-30T12:00:06Z",
+  "source": "chef_client",
+  "status": "failure",
+  "total_resource_count": 1,
+  "updated_resource_count": 0,
+  "deprecations": [],
+  "error": {
+    "class": "Net::HTTPClientException",
+    "message": "403 \"Forbidden\"",
+    "backtrace": ["/opt/chef/embedded/lib/ruby/3.4.0/net/http/response.rb:171:in 'error!'"],
+    "description": {
+      "title": "Your client is not authorized to load the node data (HTTP 403).",
+      "sections": [{"Server Response:": "missing create permission"}]
+    }
+  }
+}

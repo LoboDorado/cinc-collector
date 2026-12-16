@@ -11,6 +11,7 @@ import (
 
 	"github.com/cinc-project/cinc-collector/internal/api"
 	"github.com/cinc-project/cinc-collector/internal/metrics"
+	"github.com/cinc-project/cinc-collector/internal/retention"
 	"github.com/cinc-project/cinc-collector/internal/storage"
 	"github.com/cinc-project/cinc-collector/internal/storage/local"
 	"github.com/cinc-project/cinc-collector/internal/store"
@@ -25,6 +26,10 @@ type Server struct {
 	api     *api.API
 	httpSrv *http.Server
 	ln      net.Listener
+
+	pruner     *retention.Pruner
+	stopPruner context.CancelFunc
+	prunerDone chan struct{}
 }
 
 // New constructs a Server: connects to SereneDB, wires the blob storage
@@ -44,22 +49,27 @@ func New(ctx context.Context, opts Options) (*Server, error) {
 		return nil, fmt.Errorf("server: init blob storage: %w", err)
 	}
 
+	retentionStore := store.NewRetentionStore(db)
 	a := api.New(api.Options{
-		DB:            db,
-		Tokens:        store.NewTokenStore(db),
-		Nodes:         store.NewNodeStore(db),
-		Runs:          store.NewRunStore(db),
-		Reports:       store.NewReportStore(db),
-		Profiles:      store.NewProfileStore(db),
-		Blobs:         blobs,
-		Metrics:       metrics.NewRegistry(),
-		StatsUser:     opts.StatsUser,
-		StatsPassword: opts.StatsPassword,
-		BodyLimit:     opts.BodyLimit,
-		Now:           opts.Now,
+		DB:             db,
+		Tokens:         store.NewTokenStore(db),
+		Nodes:          store.NewNodeStore(db),
+		Runs:           store.NewRunStore(db),
+		Reports:        store.NewReportStore(db),
+		Profiles:       store.NewProfileStore(db),
+		Namespaces:     store.NewNamespaceStore(db),
+		Retention:      retentionStore,
+		RetentionCache: retention.NewCache(retentionStore, retention.DefaultCacheTTL, nil),
+		Blobs:          blobs,
+		Metrics:        metrics.NewRegistry(),
+		StatsUser:      opts.StatsUser,
+		StatsPassword:  opts.StatsPassword,
+		BodyLimit:      opts.BodyLimit,
+		Now:            opts.Now,
 	})
 
-	return &Server{opts: opts, db: db, api: a}, nil
+	pruner := retention.NewPruner(retentionStore, retention.PrunerOptions{Interval: opts.RetentionInterval})
+	return &Server{opts: opts, db: db, api: a, pruner: pruner}, nil
 }
 
 func newBlobBackend(ctx context.Context, opts StorageOptions) (storage.Backend, error) {
@@ -101,7 +111,26 @@ func (s *Server) Start() error {
 		}
 	}()
 
+	// The retention pruner, in the background. Drain and Stop end it.
+	if s.opts.RetentionInterval > 0 {
+		ctx, cancel := context.WithCancel(context.Background())
+		s.stopPruner = cancel
+		s.prunerDone = make(chan struct{})
+		go func() {
+			defer close(s.prunerDone)
+			s.pruner.Run(ctx)
+		}()
+	}
+
 	return nil
+}
+
+// endPruner cancels the retention pruner, cutting short a pass in progress
+// between statements. It's safe to call more than once.
+func (s *Server) endPruner() {
+	if s.stopPruner != nil {
+		s.stopPruner()
+	}
 }
 
 // Addr returns the bound listener's address. Only valid after Start.
@@ -118,15 +147,24 @@ func (s *Server) Addr() net.Addr {
 // with a delay in between, for a zero-dropped-request rolling restart.
 func (s *Server) Drain() {
 	s.api.Drain()
+	s.endPruner()
 	s.httpSrv.SetKeepAlivesEnabled(false)
 }
 
-// Stop gracefully shuts down the HTTP server (bounded by ctx's deadline)
-// and closes the database connection pool.
+// Stop gracefully shuts down the HTTP server (bounded by ctx's deadline),
+// stops the retention pruner and waits for it (bounded the same way), and
+// closes the database connection pool.
 func (s *Server) Stop(ctx context.Context) error {
 	var err error
 	if s.httpSrv != nil {
 		err = s.httpSrv.Shutdown(ctx)
+	}
+	s.endPruner()
+	if s.prunerDone != nil {
+		select {
+		case <-s.prunerDone:
+		case <-ctx.Done():
+		}
 	}
 	s.db.Close()
 	return err

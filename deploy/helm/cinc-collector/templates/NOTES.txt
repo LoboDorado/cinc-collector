@@ -23,10 +23,11 @@ concurrently is unsafe):
 
   cinc-collector migrate -db-dsn "$DSN"
 
-Mint a bearer token for anything that needs to call this Collector (ingest,
-query, or the profile store all share one token model):
+Mint a key for anything that needs to call this Collector. Each key belongs
+to one org and carries a permissions preset (server, ingest, read-only,
+publisher, admin) or explicit -permissions; see docs/API.md:
 
-  cinc-collector token create -db-dsn "$DSN" -name <name> -org <org>
+  cinc-collector token create -db-dsn "$DSN" -name <name> -org <org> -preset <preset>
 
 {{- if eq .Values.profileStorage "local" }}
 

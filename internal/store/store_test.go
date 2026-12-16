@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"testing"
 	"time"
@@ -43,32 +44,107 @@ func TestTokenStoreLifecycle(t *testing.T) {
 	tokens := NewTokenStore(db)
 
 	name := uniqueName(t, "token")
-	plaintext, err := tokens.Create(ctx, name, "acme")
+	org := uniqueName(t, "org")
+	grants := auth.Grants{{Permission: auth.ReportsRead}, {Permission: auth.ProfilesWrite, Namespaces: []string{"security"}}}
+	expires := time.Now().Add(24 * time.Hour).UTC().Truncate(time.Second)
+	plaintext, info, err := tokens.Create(ctx, TokenSpec{
+		Name: name, Org: org, Grants: grants, ExpiresAt: &expires, Description: "for a test", CreatedBy: "tester",
+	})
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
-
-	hash := auth.HashToken(plaintext)
-	ok, org, err := tokens.Authenticate(ctx, hash)
-	if err != nil {
-		t.Fatalf("Authenticate: %v", err)
+	if info.ID == "" || info.Name != name || info.Org != org || info.Description != "for a test" || info.CreatedBy != "tester" {
+		t.Errorf("Create returned %+v", info)
 	}
-	if !ok {
-		t.Fatal("Authenticate: expected ok=true for freshly created token")
+	if info.ExpiresAt == nil || !info.ExpiresAt.Equal(expires) {
+		t.Errorf("ExpiresAt = %v, want %v", info.ExpiresAt, expires)
 	}
-	if org != "acme" {
-		t.Errorf("Authenticate org = %q, want acme", org)
+	if _, _, err := tokens.Create(ctx, TokenSpec{Name: name, Org: org, Grants: grants}); !errors.Is(err, ErrConflict) {
+		t.Errorf("second Create with the same name = %v, want ErrConflict", err)
 	}
 
-	if err := tokens.Revoke(ctx, name); err != nil {
-		t.Fatalf("Revoke: %v", err)
+	p, err := tokens.Authenticate(ctx, auth.HashToken(plaintext))
+	if err != nil || p == nil {
+		t.Fatalf("Authenticate = %v, %v; want the key", p, err)
 	}
-	ok, _, err = tokens.Authenticate(ctx, hash)
-	if err != nil {
-		t.Fatalf("Authenticate after revoke: %v", err)
+	if p.Name != name || p.Org != org || p.Grants.String() != grants.Normalize().String() || p.ExpiresAt == nil {
+		t.Errorf("Authenticate = %+v", p)
 	}
-	if ok {
-		t.Fatal("Authenticate: expected ok=false after revoke")
+
+	// The org filter, and the permissions round trip through List.
+	listed, err := tokens.List(ctx, org)
+	if err != nil || len(listed) != 1 || listed[0].Permissions.String() != "reports:read; profiles:write=security" {
+		t.Fatalf("List(org) = %+v, %v", listed, err)
+	}
+
+	if err := tokens.SetGrants(ctx, name, auth.Grants{{Permission: auth.ReportsWrite}}); err != nil {
+		t.Fatalf("SetGrants: %v", err)
+	}
+	if p, _ := tokens.Authenticate(ctx, auth.HashToken(plaintext)); p == nil || p.Grants.String() != "reports:write" {
+		t.Errorf("after SetGrants, Authenticate = %+v", p)
+	}
+	if err := tokens.SetGrants(ctx, name+"-missing", auth.Grants{{Permission: auth.ReportsWrite}}); !errors.Is(err, ErrNotFound) {
+		t.Errorf("SetGrants on a missing key = %v, want ErrNotFound", err)
+	}
+
+	// Revoking by id is scoped to the key's org.
+	if err := tokens.RevokeID(ctx, org+"-other", info.ID); !errors.Is(err, ErrNotFound) {
+		t.Errorf("RevokeID from another org = %v, want ErrNotFound", err)
+	}
+	if err := tokens.RevokeID(ctx, org, "not-a-uuid"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("RevokeID with a malformed id = %v, want ErrNotFound", err)
+	}
+	if err := tokens.RevokeID(ctx, org, info.ID); err != nil {
+		t.Fatalf("RevokeID: %v", err)
+	}
+	if p, err := tokens.Authenticate(ctx, auth.HashToken(plaintext)); err != nil || p != nil {
+		t.Fatalf("Authenticate after revoke = %+v, %v; want nil", p, err)
+	}
+	if err := tokens.RevokeID(ctx, org, info.ID); err != nil {
+		t.Errorf("revoking an already-revoked key = %v, want nil", err)
+	}
+}
+
+func TestNamespaceStoreLifecycle(t *testing.T) {
+	db := testDB(t)
+	ctx := context.Background()
+	namespaces := NewNamespaceStore(db)
+	profiles := NewProfileStore(db)
+	org := uniqueName(t, "org")
+
+	n, err := namespaces.Create(ctx, Namespace{Org: org, Name: "security", Description: "Security team", CreatedBy: "tester"})
+	if err != nil || n.ID == "" || n.Name != "security" {
+		t.Fatalf("Create = %+v, %v", n, err)
+	}
+	if _, err := namespaces.Create(ctx, Namespace{Org: org, Name: "security"}); !errors.Is(err, ErrConflict) {
+		t.Errorf("duplicate Create = %v, want ErrConflict", err)
+	}
+	// The same name in another org is a different namespace.
+	if _, err := namespaces.Create(ctx, Namespace{Org: org + "-b", Name: "security"}); err != nil {
+		t.Errorf("Create in another org: %v", err)
+	}
+	if _, err := namespaces.Create(ctx, Namespace{Org: org, Name: "app"}); err != nil {
+		t.Fatal(err)
+	}
+	list, err := namespaces.List(ctx, org)
+	if err != nil || len(list) != 2 || list[0].Name != "app" || list[1].Name != "security" {
+		t.Fatalf("List = %+v, %v; want app, security", list, err)
+	}
+
+	if _, err := profiles.Create(ctx, ProfileMetadata{Org: org, Namespace: "security", Name: "cis", Version: "1.0.0", SHA256: "x", StorageKey: "k", SizeBytes: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if err := namespaces.Delete(ctx, org, "security"); !errors.Is(err, ErrNotEmpty) {
+		t.Errorf("Delete of a namespace holding a profile = %v, want ErrNotEmpty", err)
+	}
+	if err := namespaces.Delete(ctx, org, "missing"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("Delete of a missing namespace = %v, want ErrNotFound", err)
+	}
+	if err := namespaces.Delete(ctx, org, "app"); err != nil {
+		t.Errorf("Delete of an empty namespace: %v", err)
+	}
+	if _, err := namespaces.Get(ctx, org, "app"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("Get after Delete = %v, want ErrNotFound", err)
 	}
 }
 
