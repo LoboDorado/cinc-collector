@@ -7,6 +7,11 @@ patch version, features included.
 
 ## Unreleased
 
+## 0.2.0 - 2026-12-16
+
+- The Helm chart is versioned with the app from here on: chart 0.2.0,
+  `appVersion` 0.2.0. It had stayed at 0.1.0 through 0.1.6, though 0.1.4
+  added the `/tmp` volume and 0.1.6 the `retentionInterval` value.
 - A new retention setting, `converge_runs.resources`: `all` (the default,
   as before) or `changed`, which keeps only the resources whose `status`
   is `updated` or `failed`. Under `changed`, ingest stores only those, and
