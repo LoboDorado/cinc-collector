@@ -16,11 +16,30 @@ const (
 	RawMessagesNone   = "none"   // ingest stores none, and the pruner clears what's there
 )
 
+// Which of a converge run's resources it keeps (ConvergeRetention.Resources),
+// and what a stored run holds (ConvergeRun.ResourcesKept).
+const (
+	ResourcesAll     = "all"     // every resource the run reported (the default)
+	ResourcesChanged = "changed" // only those whose status is updated or failed (ResourceChanged)
+)
+
+// ResourceChanged reports whether a resource with this status is one that
+// ResourcesChanged keeps: chef-client's "updated" and "failed", not
+// "up-to-date", "skipped" or "unprocessed". TrimRunResources's SQL
+// spells out the same two statuses.
+func ResourceChanged(status string) bool {
+	return status == "updated" || status == "failed"
+}
+
 // ConvergeRetention is how long an org keeps converge runs. 0 is no limit.
 type ConvergeRetention struct {
 	KeepPerNode int    `json:"keep_per_node"` // each node's newest runs to keep, by start time
 	MaxAgeDays  int    `json:"max_age_days"`  // delete runs that started longer ago than this
 	RawMessages string `json:"raw_messages"`  // RawMessagesAll, RawMessagesLatest or RawMessagesNone
+	// Resources is ResourcesAll or ResourcesChanged. Ingest stores only the
+	// changed ones under ResourcesChanged, and the pruner trims runs stored
+	// earlier. A run's raw message keeps every resource either way.
+	Resources string `json:"resources"`
 }
 
 // ComplianceRetention is how long an org keeps compliance reports, judged by
@@ -36,6 +55,7 @@ type PruneResult struct {
 	ConvergeRunsDeleted      int64     `json:"converge_runs_deleted"`
 	ComplianceReportsDeleted int64     `json:"compliance_reports_deleted"`
 	RawMessagesCleared       int64     `json:"raw_messages_cleared"`
+	ResourcesTrimmed         int64     `json:"resources_trimmed"` // runs whose resources were cut to the changed ones
 	Error                    string    `json:"error"`
 }
 
@@ -53,7 +73,7 @@ type RetentionSettings struct {
 // DefaultRetention returns the settings of an org that has saved none: keep
 // everything, as the collector did before retention existed.
 func DefaultRetention(org string) RetentionSettings {
-	return RetentionSettings{Org: org, ConvergeRuns: ConvergeRetention{RawMessages: RawMessagesAll}}
+	return RetentionSettings{Org: org, ConvergeRuns: ConvergeRetention{RawMessages: RawMessagesAll, Resources: ResourcesAll}}
 }
 
 // RetentionStore manages the retention_settings table, and the statements
@@ -66,9 +86,9 @@ type RetentionStore struct {
 func NewRetentionStore(db *DB) *RetentionStore { return &RetentionStore{db: db} }
 
 const retentionColumns = `org, converge_keep_per_node, converge_max_age_days, converge_raw_messages,
-	compliance_keep_per_node, compliance_max_age_days, updated_at, COALESCE(updated_by, ''),
+	converge_resources, compliance_keep_per_node, compliance_max_age_days, updated_at, COALESCE(updated_by, ''),
 	last_prune_at, last_prune_converge_runs_deleted, last_prune_compliance_reports_deleted,
-	last_prune_raw_messages_cleared, COALESCE(last_prune_error, '')`
+	last_prune_raw_messages_cleared, last_prune_resources_trimmed, COALESCE(last_prune_error, '')`
 
 func scanRetention(row interface{ Scan(...any) error }) (RetentionSettings, error) {
 	var s RetentionSettings
@@ -76,9 +96,10 @@ func scanRetention(row interface{ Scan(...any) error }) (RetentionSettings, erro
 	var p PruneResult
 	if err := row.Scan(&s.Org,
 		&s.ConvergeRuns.KeepPerNode, &s.ConvergeRuns.MaxAgeDays, &s.ConvergeRuns.RawMessages,
-		&s.ComplianceReports.KeepPerNode, &s.ComplianceReports.MaxAgeDays,
+		&s.ConvergeRuns.Resources, &s.ComplianceReports.KeepPerNode, &s.ComplianceReports.MaxAgeDays,
 		&s.UpdatedAt, &s.UpdatedBy,
-		&pruneAt, &p.ConvergeRunsDeleted, &p.ComplianceReportsDeleted, &p.RawMessagesCleared, &p.Error,
+		&pruneAt, &p.ConvergeRunsDeleted, &p.ComplianceReportsDeleted, &p.RawMessagesCleared,
+		&p.ResourcesTrimmed, &p.Error,
 	); err != nil {
 		return s, err
 	}
@@ -126,24 +147,29 @@ func (s *RetentionStore) List(ctx context.Context) ([]RetentionSettings, error) 
 
 // Put saves org's settings, recording who saved them and when, and returns
 // what's stored. It leaves the last pass's record alone. Callers validate
-// the values first.
+// the values first. An empty conv.Resources is saved as ResourcesAll, the
+// default.
 func (s *RetentionStore) Put(ctx context.Context, org string, conv ConvergeRetention, comp ComplianceRetention, updatedBy string) (RetentionSettings, error) {
+	if conv.Resources == "" {
+		conv.Resources = ResourcesAll
+	}
 	r, err := scanRetention(s.db.Pool.QueryRow(ctx, `
 		INSERT INTO retention_settings (
-			org, converge_keep_per_node, converge_max_age_days, converge_raw_messages,
+			org, converge_keep_per_node, converge_max_age_days, converge_raw_messages, converge_resources,
 			compliance_keep_per_node, compliance_max_age_days, updated_at, updated_by
-		) VALUES ($1, $2, $3, $4, $5, $6, now(), $7)
+		) VALUES ($1, $2, $3, $4, $8, $5, $6, now(), $7)
 		ON CONFLICT (org) DO UPDATE SET
 			converge_keep_per_node = EXCLUDED.converge_keep_per_node,
 			converge_max_age_days = EXCLUDED.converge_max_age_days,
 			converge_raw_messages = EXCLUDED.converge_raw_messages,
+			converge_resources = EXCLUDED.converge_resources,
 			compliance_keep_per_node = EXCLUDED.compliance_keep_per_node,
 			compliance_max_age_days = EXCLUDED.compliance_max_age_days,
 			updated_at = EXCLUDED.updated_at,
 			updated_by = EXCLUDED.updated_by
 		RETURNING `+retentionColumns,
 		org, conv.KeepPerNode, conv.MaxAgeDays, conv.RawMessages,
-		comp.KeepPerNode, comp.MaxAgeDays, nullableString(updatedBy),
+		comp.KeepPerNode, comp.MaxAgeDays, nullableString(updatedBy), conv.Resources,
 	))
 	if err != nil {
 		return r, fmt.Errorf("store: save retention settings: %w", err)
@@ -160,9 +186,11 @@ func (s *RetentionStore) RecordPrune(ctx context.Context, org string, p PruneRes
 			last_prune_converge_runs_deleted = $3,
 			last_prune_compliance_reports_deleted = $4,
 			last_prune_raw_messages_cleared = $5,
-			last_prune_error = $6
+			last_prune_error = $6,
+			last_prune_resources_trimmed = $7
 		 WHERE org = $1`,
-		org, p.At, p.ConvergeRunsDeleted, p.ComplianceReportsDeleted, p.RawMessagesCleared, nullableString(p.Error))
+		org, p.At, p.ConvergeRunsDeleted, p.ComplianceReportsDeleted, p.RawMessagesCleared, nullableString(p.Error),
+		p.ResourcesTrimmed)
 	if err != nil {
 		return fmt.Errorf("store: record prune: %w", err)
 	}
@@ -226,6 +254,39 @@ func (s *RetentionStore) ClearRawMessages(ctx context.Context, org string, keepL
 				 WHERE org = $1
 			) ranked
 			 WHERE rn > 1 AND has_raw
+			 LIMIT $2)`, org, limit)
+}
+
+// TrimRunResources cuts the resources of up to limit of org's converge runs
+// still marked resources_kept 'all' to the changed ones (ResourceChanged),
+// marks them 'changed', and returns how many it trimmed. Each resource is
+// kept as stored, in its order. A run with no resources (one only started)
+// isn't touched; one whose resources aren't a JSON array is only marked.
+// The run's counts and raw message stay as they are. The marker makes it
+// idempotent: a trimmed run is never picked again, so the pruner calls it
+// until it trims fewer than limit, like the statements above.
+//
+// A real node's resources are 0.3 to 1.1 MB a run, and SereneDB reads and
+// rewrites every one picked inside this one statement, so limit should be
+// tens, not the 1,000 the deletes take: 25 runs of 1.2 MB took about 200
+// ms in a local spike.
+//
+// SereneDB evaluates the correlated subquery even for a row the CASE would
+// skip, and json_array_elements fails on a scalar or an object, so the
+// subquery is handed an empty array for those.
+func (s *RetentionStore) TrimRunResources(ctx context.Context, org string, limit int) (int64, error) {
+	return s.exec(ctx, "trim converge run resources", `
+		UPDATE converge_runs c SET
+			resources = CASE WHEN json_typeof(c.resources) = 'array' THEN COALESCE((
+				SELECT json_agg(e.value ORDER BY e.n)
+				  FROM json_array_elements(CASE WHEN json_typeof(c.resources) = 'array' THEN c.resources ELSE '[]'::json END)
+				       WITH ORDINALITY AS e(value, n)
+				 WHERE e.value ->> 'status' IN ('updated', 'failed')), '[]'::json)
+			ELSE c.resources END,
+			resources_kept = 'changed'
+		 WHERE c.resources_kept = 'all' AND c.run_id IN (
+			SELECT run_id FROM converge_runs
+			 WHERE org = $1 AND resources_kept = 'all' AND resources IS NOT NULL
 			 LIMIT $2)`, org, limit)
 }
 

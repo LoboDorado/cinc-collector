@@ -448,13 +448,14 @@ func runRetention(args []string, out io.Writer) error {
 	convKeep := fs.Int("converge-keep", 0, fmt.Sprintf("set: converge runs to keep per node, newest first (0 to %d, 0 is no limit)", retention.MaxKeepPerNode))
 	convAge := fs.Int("converge-max-age-days", 0, fmt.Sprintf("set: delete converge runs older than this many days (0 to %d, 0 is no limit)", retention.MaxAgeDays))
 	rawMessages := fs.String("raw-messages", "", `set: which converge runs keep their raw message: "all", "latest" (each node's newest) or "none"`)
+	convResources := fs.String("converge-resources", "", `set: which resources converge runs keep: "all", or "changed" (only those updated or failed; the pruner trims runs already stored too, and switching back to "all" restores nothing). The raw message keeps every resource, so "changed" saves real space only with -raw-messages latest or none`)
 	compKeep := fs.Int("compliance-keep", 0, fmt.Sprintf("set: compliance reports to keep per node, newest first (0 to %d, 0 is no limit)", retention.MaxKeepPerNode))
 	compAge := fs.Int("compliance-max-age-days", 0, fmt.Sprintf("set: delete compliance reports older than this many days (0 to %d, 0 is no limit)", retention.MaxAgeDays))
 	fs.Usage = func() {
 		_, _ = fmt.Fprintf(fs.Output(), "%s\n\n"+
 			"  show   print the org's settings and its last prune\n"+
 			"  set    change the settings given by flags; the rest keep their values\n"+
-			"  prune  apply the org's settings now, and print what was deleted\n\n", usage)
+			"  prune  apply the org's settings now, and print what was deleted, cleared and trimmed\n\n", usage)
 		fs.PrintDefaults()
 	}
 	sub, rest := args[0], args[1:]
@@ -487,6 +488,7 @@ func runRetention(args []string, out io.Writer) error {
 			"converge-keep":           func() { s.ConvergeRuns.KeepPerNode = *convKeep },
 			"converge-max-age-days":   func() { s.ConvergeRuns.MaxAgeDays = *convAge },
 			"raw-messages":            func() { s.ConvergeRuns.RawMessages = *rawMessages },
+			"converge-resources":      func() { s.ConvergeRuns.Resources = *convResources },
 			"compliance-keep":         func() { s.ComplianceReports.KeepPerNode = *compKeep },
 			"compliance-max-age-days": func() { s.ComplianceReports.MaxAgeDays = *compAge },
 		} {
@@ -502,9 +504,9 @@ func runRetention(args []string, out io.Writer) error {
 	probe := store.DefaultRetention(*org)
 	switch n := apply(&probe); {
 	case sub != "set" && n > 0:
-		return errors.New("-converge-keep, -converge-max-age-days, -raw-messages, -compliance-keep and -compliance-max-age-days go with `retention set`")
+		return errors.New("-converge-keep, -converge-max-age-days, -raw-messages, -converge-resources, -compliance-keep and -compliance-max-age-days go with `retention set`")
 	case sub == "set" && n == 0:
-		return errors.New("nothing to set: give at least one of -converge-keep, -converge-max-age-days, -raw-messages, -compliance-keep, -compliance-max-age-days")
+		return errors.New("nothing to set: give at least one of -converge-keep, -converge-max-age-days, -raw-messages, -converge-resources, -compliance-keep, -compliance-max-age-days")
 	}
 	if err := retention.Validate(probe.ConvergeRuns, probe.ComplianceReports); err != nil {
 		return err
@@ -544,8 +546,8 @@ func runRetention(args []string, out io.Writer) error {
 			return nil
 		}
 		res := retention.NewPruner(settings, retention.PrunerOptions{}).PruneOrg(ctx, current)
-		_, _ = fmt.Fprintf(out, "pruned org %s: deleted %d converge runs and %d compliance reports, cleared %d raw messages\n",
-			*org, res.ConvergeRunsDeleted, res.ComplianceReportsDeleted, res.RawMessagesCleared)
+		_, _ = fmt.Fprintf(out, "pruned org %s: deleted %d converge runs and %d compliance reports, cleared %d raw messages, trimmed the resources of %d runs\n",
+			*org, res.ConvergeRunsDeleted, res.ComplianceReportsDeleted, res.RawMessagesCleared, res.ResourcesTrimmed)
 		if res.Error != "" {
 			return fmt.Errorf("prune stopped early: %s", res.Error)
 		}
@@ -557,7 +559,7 @@ func runRetention(args []string, out io.Writer) error {
 func printRetention(out io.Writer, s store.RetentionSettings) {
 	c, r := s.ConvergeRuns, s.ComplianceReports
 	_, _ = fmt.Fprintf(out, "org: %s\n", s.Org)
-	_, _ = fmt.Fprintf(out, "converge_runs: keep_per_node=%d max_age_days=%d raw_messages=%s\n", c.KeepPerNode, c.MaxAgeDays, c.RawMessages)
+	_, _ = fmt.Fprintf(out, "converge_runs: keep_per_node=%d max_age_days=%d raw_messages=%s resources=%s\n", c.KeepPerNode, c.MaxAgeDays, c.RawMessages, c.Resources)
 	_, _ = fmt.Fprintf(out, "compliance_reports: keep_per_node=%d max_age_days=%d\n", r.KeepPerNode, r.MaxAgeDays)
 	if s.UpdatedAt == nil {
 		_, _ = fmt.Fprintln(out, "updated: never (the defaults: keep everything)")
@@ -567,8 +569,8 @@ func printRetention(out io.Writer, s store.RetentionSettings) {
 	if p := s.LastPrune; p == nil {
 		_, _ = fmt.Fprintln(out, "last_prune: never")
 	} else {
-		_, _ = fmt.Fprintf(out, "last_prune: %s converge_runs_deleted=%d compliance_reports_deleted=%d raw_messages_cleared=%d",
-			p.At.Format(time.RFC3339), p.ConvergeRunsDeleted, p.ComplianceReportsDeleted, p.RawMessagesCleared)
+		_, _ = fmt.Fprintf(out, "last_prune: %s converge_runs_deleted=%d compliance_reports_deleted=%d raw_messages_cleared=%d resources_trimmed=%d",
+			p.At.Format(time.RFC3339), p.ConvergeRunsDeleted, p.ComplianceReportsDeleted, p.RawMessagesCleared, p.ResourcesTrimmed)
 		if p.Error != "" {
 			_, _ = fmt.Fprintf(out, " error=%q", p.Error)
 		}

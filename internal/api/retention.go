@@ -29,13 +29,16 @@ func (a *API) handleGetRetention(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s)
 }
 
-// putRetentionRequest is PUT /api/v0/retention's body. Every field is
-// required, so each is a pointer: nil means it was left out (or null).
+// putRetentionRequest is PUT /api/v0/retention's body. Every field is a
+// pointer, so nil means it was left out (or null). All are required but
+// converge_runs.resources, which came later: a client that doesn't send it
+// (cinc-dashboard 0.1.6) leaves the saved value as it is.
 type putRetentionRequest struct {
 	ConvergeRuns *struct {
 		KeepPerNode *int    `json:"keep_per_node"`
 		MaxAgeDays  *int    `json:"max_age_days"`
 		RawMessages *string `json:"raw_messages"`
+		Resources   *string `json:"resources"`
 	} `json:"converge_runs"`
 	ComplianceReports *struct {
 		KeepPerNode *int `json:"keep_per_node"`
@@ -43,8 +46,10 @@ type putRetentionRequest struct {
 	} `json:"compliance_reports"`
 }
 
-// settings returns the request's settings, or the first field missing.
-func (req putRetentionRequest) settings() (store.ConvergeRetention, store.ComplianceRetention, error) {
+// settings returns the request's settings, or the first field missing or
+// out of range. saved is the org's converge_runs.resources as stored, used
+// when the request leaves it out.
+func (req putRetentionRequest) settings(saved string) (store.ConvergeRetention, store.ComplianceRetention, error) {
 	var conv store.ConvergeRetention
 	var comp store.ComplianceRetention
 	missing := func(name string) error { return errors.New(name + " is required") }
@@ -65,7 +70,10 @@ func (req putRetentionRequest) settings() (store.ConvergeRetention, store.Compli
 	case rep.MaxAgeDays == nil:
 		return conv, comp, missing("compliance_reports.max_age_days")
 	}
-	conv = store.ConvergeRetention{KeepPerNode: *cr.KeepPerNode, MaxAgeDays: *cr.MaxAgeDays, RawMessages: *cr.RawMessages}
+	conv = store.ConvergeRetention{KeepPerNode: *cr.KeepPerNode, MaxAgeDays: *cr.MaxAgeDays, RawMessages: *cr.RawMessages, Resources: saved}
+	if cr.Resources != nil {
+		conv.Resources = *cr.Resources
+	}
 	comp = store.ComplianceRetention{KeepPerNode: *rep.KeepPerNode, MaxAgeDays: *rep.MaxAgeDays}
 	return conv, comp, retention.Validate(conv, comp)
 }
@@ -79,7 +87,16 @@ func (a *API) handlePutRetention(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-	conv, comp, err := req.settings()
+	saved := store.ResourcesAll
+	if req.ConvergeRuns != nil && req.ConvergeRuns.Resources == nil {
+		current, err := a.opts.Retention.Get(r.Context(), org)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "failed to read retention settings")
+			return
+		}
+		saved = current.ConvergeRuns.Resources
+	}
+	conv, comp, err := req.settings(saved)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -88,11 +105,11 @@ func (a *API) handlePutRetention(w http.ResponseWriter, r *http.Request) {
 	if p := auth.PrincipalFrom(r.Context()); p != nil {
 		updatedBy = p.Name
 	}
-	saved, err := a.opts.Retention.Put(r.Context(), org, conv, comp, updatedBy)
+	stored, err := a.opts.Retention.Put(r.Context(), org, conv, comp, updatedBy)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to save retention settings")
 		return
 	}
-	a.opts.RetentionCache.Put(saved)
-	writeJSON(w, http.StatusOK, saved)
+	a.opts.RetentionCache.Put(stored)
+	writeJSON(w, http.StatusOK, stored)
 }

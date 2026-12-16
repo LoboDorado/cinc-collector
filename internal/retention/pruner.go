@@ -18,6 +18,7 @@ type Store interface {
 	DeleteRunsOlderThan(ctx context.Context, org string, cutoff time.Time, limit int) (int64, error)
 	DeleteRunsBeyondKeep(ctx context.Context, org string, keep, limit int) (int64, error)
 	ClearRawMessages(ctx context.Context, org string, keepLatest bool, limit int) (int64, error)
+	TrimRunResources(ctx context.Context, org string, limit int) (int64, error)
 	DeleteReportsOlderThan(ctx context.Context, org string, cutoff time.Time, limit int) (int64, error)
 	DeleteReportsBeyondKeep(ctx context.Context, org string, keep, limit int) (int64, error)
 }
@@ -27,6 +28,10 @@ const (
 	DefaultInterval   = time.Hour
 	DefaultFirstDelay = time.Minute
 	DefaultBatchSize  = 1000
+	// DefaultTrimBatchSize is far below DefaultBatchSize because trimming
+	// reads and rewrites each run's resources, 0.3 to 1.1 MB on a real
+	// node, inside the statement: 25 runs is about 30 MB at most.
+	DefaultTrimBatchSize = 25
 )
 
 // PrunerOptions configures a Pruner. Zero values take the defaults above,
@@ -34,9 +39,12 @@ const (
 type PrunerOptions struct {
 	Interval   time.Duration // time between passes; 0 or less turns Run off
 	FirstDelay time.Duration // time from Run to the first pass
-	BatchSize  int           // most rows one statement changes
-	Now        func() time.Time
-	Logger     *slog.Logger
+	BatchSize  int           // most rows one delete or raw-message statement changes
+	// TrimBatchSize is the most runs one statement trims the resources of
+	// (converge_runs.resources "changed").
+	TrimBatchSize int
+	Now           func() time.Time
+	Logger        *slog.Logger
 	// ConflictRetries is how many times a statement refused for a write
 	// conflict with another replica is retried (default 5), ConflictBackoff
 	// the base wait before each retry (default 200ms, doubled each time).
@@ -44,10 +52,11 @@ type PrunerOptions struct {
 	ConflictBackoff time.Duration
 }
 
-// Pruner deletes converge runs and compliance reports, and clears converge
-// runs' raw messages, as each org's saved settings say. Every replica runs
-// one: each statement picks its rows afresh and touches at most BatchSize
-// of them, takes no locks, and is retried when it collides with another
+// Pruner deletes converge runs and compliance reports, clears converge
+// runs' raw messages, and trims their resources, as each org's saved
+// settings say. Every replica runs one: each statement picks its rows
+// afresh and touches at most BatchSize of them (TrimBatchSize when
+// trimming), takes no locks, and is retried when it collides with another
 // replica's, so passes running at once only share the work. It never
 // touches the nodes table.
 type Pruner struct {
@@ -62,6 +71,9 @@ func NewPruner(st Store, opts PrunerOptions) *Pruner {
 	}
 	if opts.BatchSize <= 0 {
 		opts.BatchSize = DefaultBatchSize
+	}
+	if opts.TrimBatchSize <= 0 {
+		opts.TrimBatchSize = DefaultTrimBatchSize
 	}
 	if opts.Now == nil {
 		opts.Now = time.Now
@@ -138,6 +150,7 @@ func (p *Pruner) PruneOrg(ctx context.Context, s store.RetentionSettings) store.
 		"converge_runs_deleted", res.ConvergeRunsDeleted,
 		"compliance_reports_deleted", res.ComplianceReportsDeleted,
 		"raw_messages_cleared", res.RawMessagesCleared,
+		"resources_trimmed", res.ResourcesTrimmed,
 		"duration", p.opts.Now().Sub(start).Round(time.Millisecond).String(),
 	)
 	if err != nil {
@@ -157,31 +170,36 @@ func (p *Pruner) PruneOrg(ctx context.Context, s store.RetentionSettings) store.
 }
 
 // prune runs each statement s calls for until it's done, deleting by age
-// before by count, so the ranking reads fewer rows, and clearing raw
-// messages last. It stops at the first error.
+// before by count, so the ranking reads fewer rows, then clearing raw
+// messages and trimming resources of the runs left. It stops at the first
+// error.
 func (p *Pruner) prune(ctx context.Context, s store.RetentionSettings, now time.Time) (store.PruneResult, error) {
 	var res store.PruneResult
-	org, limit := s.Org, p.opts.BatchSize
+	org, limit, trimLimit := s.Org, p.opts.BatchSize, p.opts.TrimBatchSize
 	conv, comp := s.ConvergeRuns, s.ComplianceReports
 
 	steps := []struct {
 		on    bool
 		count *int64
+		limit int
 		batch func() (int64, error)
 	}{
-		{conv.MaxAgeDays > 0, &res.ConvergeRunsDeleted, func() (int64, error) {
+		{conv.MaxAgeDays > 0, &res.ConvergeRunsDeleted, limit, func() (int64, error) {
 			return p.store.DeleteRunsOlderThan(ctx, org, daysBefore(now, conv.MaxAgeDays), limit)
 		}},
-		{conv.KeepPerNode > 0, &res.ConvergeRunsDeleted, func() (int64, error) {
+		{conv.KeepPerNode > 0, &res.ConvergeRunsDeleted, limit, func() (int64, error) {
 			return p.store.DeleteRunsBeyondKeep(ctx, org, conv.KeepPerNode, limit)
 		}},
-		{conv.RawMessages == store.RawMessagesLatest || conv.RawMessages == store.RawMessagesNone, &res.RawMessagesCleared, func() (int64, error) {
+		{conv.RawMessages == store.RawMessagesLatest || conv.RawMessages == store.RawMessagesNone, &res.RawMessagesCleared, limit, func() (int64, error) {
 			return p.store.ClearRawMessages(ctx, org, conv.RawMessages == store.RawMessagesLatest, limit)
 		}},
-		{comp.MaxAgeDays > 0, &res.ComplianceReportsDeleted, func() (int64, error) {
+		{conv.Resources == store.ResourcesChanged, &res.ResourcesTrimmed, trimLimit, func() (int64, error) {
+			return p.store.TrimRunResources(ctx, org, trimLimit)
+		}},
+		{comp.MaxAgeDays > 0, &res.ComplianceReportsDeleted, limit, func() (int64, error) {
 			return p.store.DeleteReportsOlderThan(ctx, org, daysBefore(now, comp.MaxAgeDays), limit)
 		}},
-		{comp.KeepPerNode > 0, &res.ComplianceReportsDeleted, func() (int64, error) {
+		{comp.KeepPerNode > 0, &res.ComplianceReportsDeleted, limit, func() (int64, error) {
 			return p.store.DeleteReportsBeyondKeep(ctx, org, comp.KeepPerNode, limit)
 		}},
 	}
@@ -199,7 +217,7 @@ func (p *Pruner) prune(ctx context.Context, s store.RetentionSettings, now time.
 				return res, err
 			}
 			*st.count += n
-			if n < int64(limit) {
+			if n < int64(st.limit) {
 				break
 			}
 		}

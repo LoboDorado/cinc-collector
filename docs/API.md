@@ -252,8 +252,9 @@ The node's converge runs, newest `StartTime` first. `?limit=` sets how many:
 
 Each item has the run's summary: `RunID`, `Org`, `NodeName`, `Status`,
 `StartTime`, `EndTime`, `TotalResourceCount`, `UpdatedResourceCount`,
-`RunList`, `Error`. `Resources` and `RawMessage` are always `null` here,
-since a real node's are 0.5 to 1 MB a run; get them from the run itself.
+`RunList`, `ResourcesKept`, `Error`. `Resources` and `RawMessage` are
+always `null` here, since a real node's are 0.5 to 1 MB a run; get them
+from the run itself.
 
 ### `GET /api/v0/runs/{run_id}`
 
@@ -261,6 +262,17 @@ One run, with `Resources` and `RawMessage`. `RawMessage` is the last
 data-collector message received for the run (`run_converge`, or `run_start`
 while it's running), or `null` when the org's retention settings dropped it
 (`raw_messages`, below). Needs `reports:read`; another org's run is a 404.
+
+`ResourcesKept` says what the stored `Resources` hold, here and in the
+list:
+
+| `ResourcesKept` | `Resources` holds |
+|---|---|
+| `all` | Every resource the run reported. Runs stored before 0.2.0, and a run that has only started (its `Resources` are still `null`), read `all` |
+| `changed` | Only the resources whose `status` is `updated` or `failed`: the org kept only those (`resources`, below), at ingest or by trimming the run later |
+
+`TotalResourceCount` and `UpdatedResourceCount` are always as the run sent
+them, and `RawMessage`, when kept, still holds every resource.
 
 ## Retention
 
@@ -273,7 +285,7 @@ that. The settings apply to the calling key's org, and both routes need
 ```json
 {
   "org": "acme",
-  "converge_runs":      {"keep_per_node": 0, "max_age_days": 0, "raw_messages": "all"},
+  "converge_runs":      {"keep_per_node": 0, "max_age_days": 0, "raw_messages": "all", "resources": "all"},
   "compliance_reports": {"keep_per_node": 0, "max_age_days": 0},
   "updated_at": null,
   "updated_by": "",
@@ -288,43 +300,60 @@ any replica or `cinc-collector retention prune`:
 
 ```json
 {"at": "2026-12-16T20:11:08Z", "converge_runs_deleted": 12, "compliance_reports_deleted": 3,
- "raw_messages_cleared": 40, "error": ""}
+ "raw_messages_cleared": 40, "resources_trimmed": 250, "error": ""}
 ```
 
-`error` is the reason a pass stopped early, or empty.
+`resources_trimmed` is how many runs had their `Resources` cut to the
+changed ones (`resources`, below). `error` is the reason a pass stopped
+early, or empty.
 
 | Setting | Meaning | Range |
 |---|---|---|
 | `keep_per_node` | Keep at most this many of each node's newest rows: runs by `StartTime`, reports by `EndTime` (`StartTime` when a report has none). 0 is no limit | 0 to 10000 |
 | `max_age_days` | Delete rows older than this many days, judged by the same times. 0 is no limit. With `keep_per_node` too, both apply | 0 to 3650 |
 | `raw_messages` (runs only) | Which runs keep their `RawMessage`: `all`; `latest`, only each node's newest run; `none`, no run (ingest stops storing it for the org, and the pruner clears the ones already stored) | `all`, `latest`, `none` |
+| `resources` (runs only) | Which of a run's `Resources` it keeps: `all`; `changed`, only those whose `status` is `updated` or `failed`, dropping `up-to-date`, `skipped` and `unprocessed` (ingest stores only those for the org, and the pruner trims the runs already stored). Each run's `ResourcesKept` says which it holds | `all`, `changed` |
 
-A run's summary and `Resources` stay as long as the run does. For
-compliance, each node's current report is `"compliance_reports":
-{"keep_per_node": 1, "max_age_days": 0}`.
+A run's summary stays as long as the run does, and its `Resources`, all or
+changed, too. For compliance, each node's current report is
+`"compliance_reports": {"keep_per_node": 1, "max_age_days": 0}`.
+
+`resources: changed` keeps the run's counts as sent, and leaves
+`RawMessage` exactly as sent, every resource included. So it saves real
+space only together with `raw_messages` `latest` or `none`; with `all`,
+each run still stores every resource once, in its raw message. Trimming
+can't be undone: switching back to `all` stores every resource of runs
+ingested from then on, but restores nothing to runs already trimmed, which
+keep `ResourcesKept: changed`.
 
 ### `PUT /api/v0/retention`
 
 ```json
 {
-  "converge_runs":      {"keep_per_node": 5, "max_age_days": 30, "raw_messages": "latest"},
+  "converge_runs":      {"keep_per_node": 5, "max_age_days": 30, "raw_messages": "latest", "resources": "changed"},
   "compliance_reports": {"keep_per_node": 1, "max_age_days": 0}
 }
 ```
 
-All five fields are required. 200 with the saved settings, in `GET`'s
-shape. 400 for a value out of range, an unknown `raw_messages`, a missing
-or `null` field, or an unknown field, with a message naming it, such as
-`converge_runs.keep_per_node must be between 0 and 10000 (0 is no limit),
-not 20000`.
+Every field is required but `converge_runs.resources`: left out, or
+`null`, the org's saved value stays as it is (`all` if it has saved none),
+so a client written before the setting existed, such as cinc-dashboard
+0.1.6, keeps working and can't reset it. 200 with the saved settings, in
+`GET`'s shape. 400 for a value out of range, an unknown `raw_messages` or
+`resources`, a missing or `null` required field, or an unknown field, with
+a message naming it, such as `converge_runs.keep_per_node must be between
+0 and 10000 (0 is no limit), not 20000` or `converge_runs.resources must
+be "all" or "changed", not "some"`.
 
 A save applies at once on the replica that took it. Other replicas'
-ingest sees a new `raw_messages` within 60 seconds, so a few raw messages
-may still be stored after switching to `none`; the next pass clears them.
+ingest sees a new `raw_messages` or `resources` within 60 seconds, so a
+few raw messages or full resource lists may still be stored after
+switching to `none` or `changed`; the next pass clears or trims them.
 
 Each replica prunes every org with saved settings once an hour (the first
 pass about a minute after it starts; `-retention-interval`). Deletes and
-clears go 1,000 rows a statement. The `nodes` table is never pruned, so a
+clears go 1,000 rows a statement, trimming 25 runs a statement, since it
+rewrites each run's resources. The `nodes` table is never pruned, so a
 node whose runs are all gone still lists, with `LatestRunID` naming a run
 that answers 404.
 
@@ -334,6 +363,7 @@ directly; `set` changes only the flags given:
 ```sh
 cinc-collector retention show  -org acme
 cinc-collector retention set   -org acme -converge-keep 5 -converge-max-age-days 30 -raw-messages latest -compliance-keep 1
+cinc-collector retention set   -org acme -converge-resources changed
 cinc-collector retention prune -org acme   # one pass now; prints the counts
 ```
 

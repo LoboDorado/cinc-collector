@@ -19,12 +19,13 @@ type Lister interface {
 }
 
 // Cache holds every org's settings in memory for ingest, which checks
-// raw_messages on every converge message. It reads the whole table at most
-// once per TTL, in the request that finds its copy stale, while other
-// requests go on with the stale copy. So ingest adds no database read per
-// report. A failed read keeps the old copy and is retried after another
-// TTL. Before the first read succeeds, every org has the defaults (keep
-// everything), which is also what an org with no saved settings gets.
+// raw_messages and resources on every converge message. It reads the whole
+// table at most once per TTL, in the request that finds its copy stale,
+// while other requests go on with the stale copy. So ingest adds no
+// database read per report. A failed read keeps the old copy and is
+// retried after another TTL. Before the first read succeeds, every org has
+// the defaults (keep everything), which is also what an org with no saved
+// settings gets.
 //
 // Settings saved on another replica take up to one TTL to apply here; Put
 // applies ones saved on this replica at once.
@@ -63,13 +64,25 @@ func (c *Cache) Get(ctx context.Context, org string) store.RetentionSettings {
 	return store.DefaultRetention(org)
 }
 
+// Converge returns org's converge run settings. A nil Cache answers the
+// defaults: keep everything.
+func (c *Cache) Converge(ctx context.Context, org string) store.ConvergeRetention {
+	if c == nil {
+		return store.DefaultRetention(org).ConvergeRuns
+	}
+	return c.Get(ctx, org).ConvergeRuns
+}
+
 // RawMessages returns org's raw_messages setting. A nil Cache answers
 // store.RawMessagesAll.
 func (c *Cache) RawMessages(ctx context.Context, org string) string {
-	if c == nil {
-		return store.RawMessagesAll
-	}
-	return c.Get(ctx, org).ConvergeRuns.RawMessages
+	return c.Converge(ctx, org).RawMessages
+}
+
+// Resources returns org's converge_runs.resources setting. A nil Cache
+// answers store.ResourcesAll.
+func (c *Cache) Resources(ctx context.Context, org string) string {
+	return c.Converge(ctx, org).Resources
 }
 
 // Put records settings this replica just saved, so they apply here at once.

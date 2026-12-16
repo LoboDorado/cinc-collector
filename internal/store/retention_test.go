@@ -33,7 +33,11 @@ func TestRetentionSettingsLifecycle(t *testing.T) {
 		t.Errorf("RecordPrune with nothing saved: %v", err)
 	}
 
-	conv := ConvergeRetention{KeepPerNode: 5, MaxAgeDays: 30, RawMessages: RawMessagesLatest}
+	if got.ConvergeRuns.Resources != ResourcesAll {
+		t.Errorf("default resources = %q, want all", got.ConvergeRuns.Resources)
+	}
+
+	conv := ConvergeRetention{KeepPerNode: 5, MaxAgeDays: 30, RawMessages: RawMessagesLatest, Resources: ResourcesChanged}
 	comp := ComplianceRetention{KeepPerNode: 1, MaxAgeDays: 0}
 	saved, err := settings.Put(ctx, org, conv, comp, "admin-key")
 	if err != nil {
@@ -47,19 +51,22 @@ func TestRetentionSettingsLifecycle(t *testing.T) {
 	}
 
 	at := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
-	if err := settings.RecordPrune(ctx, org, PruneResult{At: at, ConvergeRunsDeleted: 7, ComplianceReportsDeleted: 2, RawMessagesCleared: 40, Error: "boom"}); err != nil {
+	if err := settings.RecordPrune(ctx, org, PruneResult{At: at, ConvergeRunsDeleted: 7, ComplianceReportsDeleted: 2, RawMessagesCleared: 40, ResourcesTrimmed: 11, Error: "boom"}); err != nil {
 		t.Fatalf("RecordPrune: %v", err)
 	}
 	got, err = settings.Get(ctx, org)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p := got.LastPrune; p == nil || !p.At.Equal(at) || p.ConvergeRunsDeleted != 7 || p.ComplianceReportsDeleted != 2 || p.RawMessagesCleared != 40 || p.Error != "boom" {
+	if p := got.LastPrune; p == nil || !p.At.Equal(at) || p.ConvergeRunsDeleted != 7 || p.ComplianceReportsDeleted != 2 || p.RawMessagesCleared != 40 || p.ResourcesTrimmed != 11 || p.Error != "boom" {
 		t.Errorf("LastPrune after RecordPrune = %+v", got.LastPrune)
+	}
+	if got.ConvergeRuns != conv {
+		t.Errorf("Get after Put = %+v, want %+v", got.ConvergeRuns, conv)
 	}
 
 	// Saving again changes the settings but keeps the last prune.
-	conv2 := ConvergeRetention{RawMessages: RawMessagesNone}
+	conv2 := ConvergeRetention{RawMessages: RawMessagesNone, Resources: ResourcesAll}
 	saved, err = settings.Put(ctx, org, conv2, ComplianceRetention{MaxAgeDays: 90}, "other-key")
 	if err != nil {
 		t.Fatalf("second Put: %v", err)
@@ -74,6 +81,13 @@ func TestRetentionSettingsLifecycle(t *testing.T) {
 	}
 	if i := slices.IndexFunc(list, func(s RetentionSettings) bool { return s.Org == org }); i < 0 || list[i].ConvergeRuns != conv2 {
 		t.Errorf("List doesn't hold the org's settings: %+v", list)
+	}
+
+	// An empty Resources, from a caller that predates the setting, is
+	// saved as the default.
+	saved, err = settings.Put(ctx, uniqueName(t, "empty"), ConvergeRetention{RawMessages: RawMessagesAll}, ComplianceRetention{}, "")
+	if err != nil || saved.ConvergeRuns.Resources != ResourcesAll {
+		t.Errorf("Put with no Resources = %+v, %v; want all", saved.ConvergeRuns, err)
 	}
 }
 
@@ -351,5 +365,135 @@ func TestIsWriteConflict(t *testing.T) {
 	}
 	if IsWriteConflict(&pgconn.PgError{Code: "23505"}) || IsWriteConflict(errors.New("40001")) || IsWriteConflict(nil) {
 		t.Error("only SQLSTATE 40001 counts as a write conflict")
+	}
+}
+
+func TestRunResourcesKept(t *testing.T) {
+	db := testDB(t)
+	ctx := context.Background()
+	runs := NewRunStore(db)
+	org := uniqueName(t, "org")
+	now := time.Now()
+
+	// Upsert stores an empty ResourcesKept as all.
+	plain, changed := uuid.NewString(), uuid.NewString()
+	for _, r := range []ConvergeRun{
+		{RunID: plain, Org: org, NodeName: "n", Status: "success", StartTime: now.Add(-time.Hour), Resources: json.RawMessage(`[]`)},
+		{RunID: changed, Org: org, NodeName: "n", Status: "success", StartTime: now, Resources: json.RawMessage(`[]`), ResourcesKept: ResourcesChanged},
+	} {
+		if err := runs.Upsert(ctx, r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for id, want := range map[string]string{plain: ResourcesAll, changed: ResourcesChanged} {
+		if r, err := runs.Get(ctx, id); err != nil || r.ResourcesKept != want {
+			t.Errorf("Get(%s).ResourcesKept = %+v, %v; want %s", id, r, err, want)
+		}
+	}
+	list, err := runs.ListByNode(ctx, org, "n", 0)
+	if err != nil || len(list) != 2 || list[0].ResourcesKept != ResourcesChanged || list[1].ResourcesKept != ResourcesAll {
+		t.Errorf("ListByNode = %+v, %v; want changed, then all", list, err)
+	}
+
+	// A later message for the run sets it again.
+	if err := runs.Upsert(ctx, ConvergeRun{RunID: changed, Org: org, NodeName: "n", Status: "success", StartTime: now, Resources: json.RawMessage(`[]`), ResourcesKept: ResourcesAll}); err != nil {
+		t.Fatal(err)
+	}
+	if r, _ := runs.Get(ctx, changed); r == nil || r.ResourcesKept != ResourcesAll {
+		t.Errorf("after a second Upsert, ResourcesKept = %+v, want all", r)
+	}
+}
+
+func TestResourceChanged(t *testing.T) {
+	for status, want := range map[string]bool{"updated": true, "failed": true, "up-to-date": false, "skipped": false, "unprocessed": false, "": false} {
+		if got := ResourceChanged(status); got != want {
+			t.Errorf("ResourceChanged(%q) = %v, want %v", status, got, want)
+		}
+	}
+}
+
+func TestTrimRunResources(t *testing.T) {
+	db := testDB(t)
+	ctx := context.Background()
+	runs := NewRunStore(db)
+	settings := NewRetentionStore(db)
+	org := uniqueName(t, "org")
+	other := uniqueName(t, "other")
+	now := time.Now()
+
+	// Every status chef-client sends, with nested objects and odd spacing,
+	// which must come through as stored, in order.
+	mixed := `[{"name":"a","status":"up-to-date"},{"name":"b","status":"updated","after":{"mode":"0644"}},` +
+		`{"name":"c","status":"skipped"}, {"name": "d", "status": "failed", "error": {"class": "E"}},` +
+		`{"name":"e","status":"unprocessed"},{"name":"f"},"not an object",{"name":"g","status":"updated"}]`
+	add := func(org, node string, resources json.RawMessage, kept string) string {
+		t.Helper()
+		id := uuid.NewString()
+		total, updated := 8, 2
+		if err := runs.Upsert(ctx, ConvergeRun{RunID: id, Org: org, NodeName: node, Status: "success", StartTime: now,
+			TotalResourceCount: &total, UpdatedResourceCount: &updated, Resources: resources, ResourcesKept: kept,
+			RawMessage: json.RawMessage(`{"raw":true}`)}); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	var mixedIDs []string
+	for range 5 {
+		mixedIDs = append(mixedIDs, add(org, "mixed", json.RawMessage(mixed), ""))
+	}
+	empty := add(org, "empty", json.RawMessage(`[]`), "")
+	jsonNull := add(org, "null", json.RawMessage(`null`), "")
+	object := add(org, "object", json.RawMessage(`{"status":"updated"}`), "")
+	started := add(org, "started", nil, "")
+	already := add(org, "already", json.RawMessage(mixed), ResourcesChanged)
+	elsewhere := add(other, "mixed", json.RawMessage(mixed), "")
+
+	// 8 runs to trim (5 mixed, empty, null, object), 3 a statement.
+	total, calls := drain(t, 3, func(limit int) (int64, error) { return settings.TrimRunResources(ctx, org, limit) })
+	if total != 8 || calls != 3 {
+		t.Errorf("TrimRunResources trimmed %d in %d calls, want 8 in 3", total, calls)
+	}
+	compact := func(b json.RawMessage) string {
+		var v any
+		if err := json.Unmarshal(b, &v); err != nil {
+			t.Fatalf("stored resources %s: %v", b, err)
+		}
+		out, _ := json.Marshal(v)
+		return string(out)
+	}
+	wantMixed := `[{"after":{"mode":"0644"},"name":"b","status":"updated"},{"error":{"class":"E"},"name":"d","status":"failed"},{"name":"g","status":"updated"}]`
+	for _, id := range mixedIDs {
+		r, err := runs.Get(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := compact(r.Resources); got != wantMixed || r.ResourcesKept != ResourcesChanged {
+			t.Errorf("trimmed run = %s (%s), want %s (changed)", got, r.ResourcesKept, wantMixed)
+		}
+		if *r.TotalResourceCount != 8 || *r.UpdatedResourceCount != 2 || string(r.RawMessage) != `{"raw":true}` {
+			t.Errorf("trimming changed the counts or raw message: %d/%d %s", *r.TotalResourceCount, *r.UpdatedResourceCount, r.RawMessage)
+		}
+	}
+	for id, want := range map[string]string{empty: `[]`, jsonNull: `null`, object: `{"status":"updated"}`} {
+		r, err := runs.Get(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := compact(r.Resources); got != want || r.ResourcesKept != ResourcesChanged {
+			t.Errorf("run with resources %s became %s (%s), want it kept and marked changed", want, got, r.ResourcesKept)
+		}
+	}
+	// A started run (no resources yet), one already trimmed, and another
+	// org's are left alone.
+	if r, _ := runs.Get(ctx, started); r == nil || r.Resources != nil || r.ResourcesKept != ResourcesAll {
+		t.Errorf("started run = %+v, want untouched", r)
+	}
+	for _, id := range []string{already, elsewhere} {
+		if r, _ := runs.Get(ctx, id); r == nil || compact(r.Resources) != compact(json.RawMessage(mixed)) {
+			t.Errorf("run %s was trimmed: %+v", id, r)
+		}
+	}
+	if total, _ := drain(t, 3, func(limit int) (int64, error) { return settings.TrimRunResources(ctx, org, limit) }); total != 0 {
+		t.Errorf("a second TrimRunResources trimmed %d, want 0", total)
 	}
 }

@@ -7,6 +7,23 @@ patch version, features included.
 
 ## Unreleased
 
+- A new retention setting, `converge_runs.resources`: `all` (the default,
+  as before) or `changed`, which keeps only the resources whose `status`
+  is `updated` or `failed`. Under `changed`, ingest stores only those, and
+  the pruner trims runs stored earlier, 25 a statement, counting them in
+  `last_prune` as `resources_trimmed`. Each run's counts stay as sent, and
+  its raw message keeps every resource, so `changed` saves real space only
+  with `raw_messages` `latest` or `none`. Switching back to `all` restores
+  nothing. `PUT /api/v0/retention` takes it as optional: left out, the
+  saved value stays, so cinc-dashboard 0.1.6, which doesn't send it, keeps
+  working. CLI: `retention set -converge-resources all|changed`.
+- Each run has `ResourcesKept` (`all` or `changed`), in the run list and
+  the run itself, saying what its `Resources` hold. Runs stored earlier
+  read `all`.
+- Migration 00010 adds the setting, the run marker and the counter. Run
+  `cinc-collector migrate` before upgrading; replicas of the previous
+  release keep working against the migrated database.
+
 ## 0.1.6 - 2026-12-16
 
 - Report retention, set per org. `GET`/`PUT /api/v0/retention` (new

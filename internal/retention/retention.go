@@ -36,10 +36,19 @@ func Validate(conv store.ConvergeRetention, comp store.ComplianceRetention) erro
 		return fmt.Errorf("converge_runs.raw_messages must be %q, %q or %q, not %q",
 			store.RawMessagesAll, store.RawMessagesLatest, store.RawMessagesNone, conv.RawMessages)
 	}
+	if !ValidResources(conv.Resources) {
+		return fmt.Errorf("converge_runs.resources must be %q or %q, not %q",
+			store.ResourcesAll, store.ResourcesChanged, conv.Resources)
+	}
 	return nil
 }
 
 // ValidRawMessages reports whether s is a raw_messages value.
 func ValidRawMessages(s string) bool {
 	return s == store.RawMessagesAll || s == store.RawMessagesLatest || s == store.RawMessagesNone
+}
+
+// ValidResources reports whether s is a converge_runs.resources value.
+func ValidResources(s string) bool {
+	return s == store.ResourcesAll || s == store.ResourcesChanged
 }

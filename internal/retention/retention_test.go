@@ -20,9 +20,10 @@ func TestValidate(t *testing.T) {
 		conv store.ConvergeRetention
 		comp store.ComplianceRetention
 	}{
-		{store.ConvergeRetention{RawMessages: "all"}, store.ComplianceRetention{}},
-		{store.ConvergeRetention{KeepPerNode: 10000, MaxAgeDays: 3650, RawMessages: "latest"}, store.ComplianceRetention{KeepPerNode: 10000, MaxAgeDays: 3650}},
-		{store.ConvergeRetention{KeepPerNode: 1, RawMessages: "none"}, store.ComplianceRetention{KeepPerNode: 1}},
+		{store.ConvergeRetention{RawMessages: "all", Resources: "all"}, store.ComplianceRetention{}},
+		{store.ConvergeRetention{KeepPerNode: 10000, MaxAgeDays: 3650, RawMessages: "latest", Resources: "changed"}, store.ComplianceRetention{KeepPerNode: 10000, MaxAgeDays: 3650}},
+		{store.ConvergeRetention{KeepPerNode: 1, RawMessages: "none", Resources: "changed"}, store.ComplianceRetention{KeepPerNode: 1}},
+		{store.DefaultRetention("o").ConvergeRuns, store.ComplianceRetention{}},
 	}
 	for _, tc := range ok {
 		if err := Validate(tc.conv, tc.comp); err != nil {
@@ -34,13 +35,15 @@ func TestValidate(t *testing.T) {
 		comp store.ComplianceRetention
 		want string
 	}{
-		{store.ConvergeRetention{KeepPerNode: -1, RawMessages: "all"}, store.ComplianceRetention{}, "converge_runs.keep_per_node must be between 0 and 10000"},
-		{store.ConvergeRetention{KeepPerNode: 10001, RawMessages: "all"}, store.ComplianceRetention{}, "converge_runs.keep_per_node"},
-		{store.ConvergeRetention{MaxAgeDays: 3651, RawMessages: "all"}, store.ComplianceRetention{}, "converge_runs.max_age_days must be between 0 and 3650"},
-		{store.ConvergeRetention{RawMessages: "all"}, store.ComplianceRetention{KeepPerNode: -5}, "compliance_reports.keep_per_node"},
-		{store.ConvergeRetention{RawMessages: "all"}, store.ComplianceRetention{MaxAgeDays: 4000}, "compliance_reports.max_age_days"},
-		{store.ConvergeRetention{RawMessages: "some"}, store.ComplianceRetention{}, `converge_runs.raw_messages must be "all", "latest" or "none", not "some"`},
-		{store.ConvergeRetention{}, store.ComplianceRetention{}, "converge_runs.raw_messages"},
+		{store.ConvergeRetention{KeepPerNode: -1, RawMessages: "all", Resources: "all"}, store.ComplianceRetention{}, "converge_runs.keep_per_node must be between 0 and 10000"},
+		{store.ConvergeRetention{KeepPerNode: 10001, RawMessages: "all", Resources: "all"}, store.ComplianceRetention{}, "converge_runs.keep_per_node"},
+		{store.ConvergeRetention{MaxAgeDays: 3651, RawMessages: "all", Resources: "all"}, store.ComplianceRetention{}, "converge_runs.max_age_days must be between 0 and 3650"},
+		{store.ConvergeRetention{RawMessages: "all", Resources: "all"}, store.ComplianceRetention{KeepPerNode: -5}, "compliance_reports.keep_per_node"},
+		{store.ConvergeRetention{RawMessages: "all", Resources: "all"}, store.ComplianceRetention{MaxAgeDays: 4000}, "compliance_reports.max_age_days"},
+		{store.ConvergeRetention{RawMessages: "some", Resources: "all"}, store.ComplianceRetention{}, `converge_runs.raw_messages must be "all", "latest" or "none", not "some"`},
+		{store.ConvergeRetention{Resources: "all"}, store.ComplianceRetention{}, "converge_runs.raw_messages"},
+		{store.ConvergeRetention{RawMessages: "all", Resources: "updated"}, store.ComplianceRetention{}, `converge_runs.resources must be "all" or "changed", not "updated"`},
+		{store.ConvergeRetention{RawMessages: "none"}, store.ComplianceRetention{}, `converge_runs.resources must be "all" or "changed", not ""`},
 	}
 	for _, tc := range bad {
 		err := Validate(tc.conv, tc.comp)
@@ -86,6 +89,12 @@ func (f *fakeLister) readCount() int {
 func settingsFor(org, raw string) store.RetentionSettings {
 	s := store.DefaultRetention(org)
 	s.ConvergeRuns.RawMessages = raw
+	return s
+}
+
+func trimSettings(org string) store.RetentionSettings {
+	s := store.DefaultRetention(org)
+	s.ConvergeRuns.Resources = store.ResourcesChanged
 	return s
 }
 
@@ -143,11 +152,51 @@ func TestCacheBeforeFirstReadAndNil(t *testing.T) {
 	if got := c.RawMessages(context.Background(), "a"); got != "all" {
 		t.Errorf("with no successful read, RawMessages = %q, want all", got)
 	}
+	if got := c.Resources(context.Background(), "a"); got != "all" {
+		t.Errorf("with no successful read, Resources = %q, want all", got)
+	}
 	var none *Cache
 	if got := none.RawMessages(context.Background(), "a"); got != "all" {
 		t.Errorf("a nil Cache answers %q, want all", got)
 	}
+	if got := none.Converge(context.Background(), "a"); got != store.DefaultRetention("a").ConvergeRuns {
+		t.Errorf("a nil Cache's Converge = %+v, want the defaults", got)
+	}
+	if got := none.Resources(context.Background(), "a"); got != "all" {
+		t.Errorf("a nil Cache's Resources = %q, want all", got)
+	}
 	none.Put(settingsFor("a", "none")) // must not panic
+}
+
+// The cache carries converge_runs.resources with the other settings, from
+// the table and from a Put, so ingest reads it from memory.
+func TestCacheCarriesResources(t *testing.T) {
+	changed := settingsFor("a", "none")
+	changed.ConvergeRuns.Resources = "changed"
+	src := &fakeLister{list: []store.RetentionSettings{changed, settingsFor("b", "all")}}
+	now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+	c := NewCache(src, time.Minute, func() time.Time { return now })
+	ctx := context.Background()
+
+	if got := c.Resources(ctx, "a"); got != "changed" {
+		t.Errorf("Resources(a) = %q, want changed", got)
+	}
+	if got := c.Converge(ctx, "a"); got.RawMessages != "none" || got.Resources != "changed" {
+		t.Errorf("Converge(a) = %+v, want raw_messages none and resources changed", got)
+	}
+	for org, want := range map[string]string{"b": "all", "unknown": "all"} {
+		if got := c.Resources(ctx, org); got != want {
+			t.Errorf("Resources(%s) = %q, want %s", org, got, want)
+		}
+	}
+	back := settingsFor("a", "none")
+	c.Put(back)
+	if got := c.Resources(ctx, "a"); got != "all" {
+		t.Errorf("after a Put of all, Resources(a) = %q, want all", got)
+	}
+	if n := src.readCount(); n != 1 {
+		t.Errorf("%d reads, want 1", n)
+	}
 }
 
 func TestCachePutAppliesAtOnce(t *testing.T) {
@@ -201,6 +250,7 @@ type fakeStore struct {
 	recorded  map[string]store.PruneResult
 	calls     map[string]int // statement -> calls
 	cutoffs   []time.Time
+	limits    []int // TrimRunResources's limit, each call
 }
 
 func newFakeStore(settings ...store.RetentionSettings) *fakeStore {
@@ -256,6 +306,13 @@ func (f *fakeStore) ClearRawMessages(ctx context.Context, org string, keepLatest
 		return f.take(org, "raw-latest", limit)
 	}
 	return f.take(org, "raw-none", limit)
+}
+
+func (f *fakeStore) TrimRunResources(ctx context.Context, org string, limit int) (int64, error) {
+	f.mu.Lock()
+	f.limits = append(f.limits, limit)
+	f.mu.Unlock()
+	return f.take(org, "trim", limit)
 }
 
 func (f *fakeStore) DeleteReportsOlderThan(ctx context.Context, org string, cutoff time.Time, limit int) (int64, error) {
@@ -409,5 +466,52 @@ func TestPrunerRunStopsWithItsContext(t *testing.T) {
 	case <-returned:
 	case <-time.After(5 * time.Second):
 		t.Fatal("Run with no interval didn't return")
+	}
+}
+
+// Trimming runs only for an org with resources "changed", in batches of
+// TrimBatchSize rather than BatchSize, until a batch trims fewer, retrying
+// a write conflict; its count is recorded and logged.
+func TestPrunerTrimsResources(t *testing.T) {
+	st := newFakeStore(trimSettings("changed"), settingsFor("all", "all"))
+	st.pending["changed"] = map[string]int64{"trim": 7}
+	st.pending["all"] = map[string]int64{"trim": 7}
+	st.conflicts["trim"] = 1
+	var logs bytes.Buffer
+	p := NewPruner(st, PrunerOptions{BatchSize: 1000, TrimBatchSize: 3, Logger: quietLogger(&logs), ConflictBackoff: time.Millisecond})
+	p.PruneAll(context.Background())
+
+	if got := st.recorded["changed"]; got.ResourcesTrimmed != 7 || got.Error != "" {
+		t.Errorf("changed's result = %+v, want 7 runs trimmed", got)
+	}
+	if got := st.recorded["all"]; got.ResourcesTrimmed != 0 {
+		t.Errorf("all's result = %+v, want nothing trimmed", got)
+	}
+	// One conflict, then 3, 3, 1.
+	if st.calls["trim"] != 4 {
+		t.Errorf("trim ran %d times, want 4", st.calls["trim"])
+	}
+	for _, l := range st.limits {
+		if l != 3 {
+			t.Errorf("trim limits = %v, want 3 each", st.limits)
+			break
+		}
+	}
+	if left := st.pending["all"]["trim"]; left != 7 {
+		t.Errorf("all's runs were trimmed: %d left of 7", left)
+	}
+	if want := `msg="retention: pruned" org=changed converge_runs_deleted=0 compliance_reports_deleted=0 raw_messages_cleared=0 resources_trimmed=7`; !strings.Contains(logs.String(), want) {
+		t.Errorf("logs lack %q:\n%s", want, logs.String())
+	}
+
+	// The default trim batch is 25.
+	def := NewPruner(st, PrunerOptions{Logger: quietLogger(&logs)})
+	st.pending["changed"]["trim"] = 30
+	st.limits = nil
+	if res := def.PruneOrg(context.Background(), st.settings[0]); res.ResourcesTrimmed != 30 {
+		t.Errorf("default pass = %+v, want 30 trimmed", res)
+	}
+	if len(st.limits) != 2 || st.limits[0] != DefaultTrimBatchSize {
+		t.Errorf("default trim limits = %v, want two of %d", st.limits, DefaultTrimBatchSize)
 	}
 }

@@ -31,6 +31,8 @@ func TestRetentionArgumentErrors(t *testing.T) {
 		{[]string{"show", "-org", "acme", "-converge-keep", "5"}, "go with `retention set`"},
 		{[]string{"prune", "-org", "acme", "-raw-messages", "none"}, "go with `retention set`"},
 		{[]string{"set", "-org", "acme", "-raw-messages", "some"}, `converge_runs.raw_messages must be "all", "latest" or "none"`},
+		{[]string{"set", "-org", "acme", "-converge-resources", "updated"}, `converge_runs.resources must be "all" or "changed", not "updated"`},
+		{[]string{"prune", "-org", "acme", "-converge-resources", "changed"}, "go with `retention set`"},
 		{[]string{"set", "-org", "acme", "-converge-keep", "10001"}, "converge_runs.keep_per_node must be between 0 and 10000"},
 		{[]string{"set", "-org", "acme", "-compliance-max-age-days", "-1"}, "compliance_reports.max_age_days must be between 0 and 3650"},
 	} {
@@ -45,7 +47,8 @@ func TestRetentionArgumentErrors(t *testing.T) {
 	}
 	var err error
 	out := stderrOf(t, func() { err = runRetention([]string{"-h"}, io.Discard) })
-	if err != flag.ErrHelp || !strings.Contains(out, "-raw-messages") || !strings.Contains(out, "prune  apply") {
+	if err != flag.ErrHelp || !strings.Contains(out, "-raw-messages") || !strings.Contains(out, "prune  apply") ||
+		!strings.Contains(out, "-converge-resources") || !strings.Contains(out, "-raw-messages latest or none") {
 		t.Errorf("retention -h = %v, usage:\n%s", err, out)
 	}
 }
@@ -90,7 +93,7 @@ func TestRetentionCommands(t *testing.T) {
 	}
 
 	out := cli("show")
-	for _, want := range []string{"org: " + org, "converge_runs: keep_per_node=0 max_age_days=0 raw_messages=all", "compliance_reports: keep_per_node=0 max_age_days=0", "updated: never", "last_prune: never"} {
+	for _, want := range []string{"org: " + org, "converge_runs: keep_per_node=0 max_age_days=0 raw_messages=all resources=all", "compliance_reports: keep_per_node=0 max_age_days=0", "updated: never", "last_prune: never"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("show with nothing saved lacks %q:\n%s", want, out)
 		}
@@ -120,7 +123,8 @@ func TestRetentionCommands(t *testing.T) {
 	now := time.Now()
 	for i := range 4 {
 		if err := runs.Upsert(ctx, store.ConvergeRun{RunID: uuid.NewString(), Org: org, NodeName: "n", Status: "success",
-			StartTime: now.Add(-time.Duration(i) * time.Hour), RawMessage: json.RawMessage(`{}`)}); err != nil {
+			StartTime: now.Add(-time.Duration(i) * time.Hour), RawMessage: json.RawMessage(`{}`),
+			Resources: json.RawMessage(`[{"status":"updated"},{"status":"up-to-date"}]`)}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -132,11 +136,26 @@ func TestRetentionCommands(t *testing.T) {
 		}
 	}
 	out = cli("prune")
-	if want := "pruned org " + org + ": deleted 2 converge runs and 1 compliance reports, cleared 1 raw messages"; !strings.Contains(out, want) {
+	if want := "pruned org " + org + ": deleted 2 converge runs and 1 compliance reports, cleared 1 raw messages, trimmed the resources of 0 runs"; !strings.Contains(out, want) {
 		t.Errorf("prune printed %q, want %q", out, want)
 	}
 	out = cli("show")
-	if !strings.Contains(out, "last_prune: ") || !strings.Contains(out, "converge_runs_deleted=2 compliance_reports_deleted=1 raw_messages_cleared=1") {
+	if !strings.Contains(out, "last_prune: ") || !strings.Contains(out, "converge_runs_deleted=2 compliance_reports_deleted=1 raw_messages_cleared=1 resources_trimmed=0") {
 		t.Errorf("show after prune:\n%s", out)
+	}
+
+	// -converge-resources changed: the next pass trims the two runs left.
+	out = cli("set", "-converge-resources", "changed")
+	if !strings.Contains(out, "converge_runs: keep_per_node=2 max_age_days=0 raw_messages=latest resources=changed") {
+		t.Errorf("set -converge-resources printed:\n%s", out)
+	}
+	if want := "cleared 0 raw messages, trimmed the resources of 2 runs"; !strings.Contains(cli("prune"), want) {
+		t.Errorf("prune under changed lacks %q", want)
+	}
+	if out := cli("show"); !strings.Contains(out, "resources=changed") || !strings.Contains(out, "resources_trimmed=2") {
+		t.Errorf("show after trimming:\n%s", out)
+	}
+	if want := "trimmed the resources of 0 runs"; !strings.Contains(cli("prune"), want) {
+		t.Errorf("a second prune under changed lacks %q", want)
 	}
 }

@@ -73,24 +73,49 @@ func (a *API) ingestRunStart(r *http.Request, raw []byte) error {
 		return nil // nothing to key a row by; silently accept, matching a dumb-pipe ingest's tolerance
 	}
 
+	// A started run has no resources yet, so it holds "all" of them: the
+	// pruner trims it, if the org keeps only changed ones, once its
+	// run_converge has stored them, whichever replica or version took that.
+	conv := a.opts.RetentionCache.Converge(r.Context(), org)
 	return a.opts.Runs.Upsert(r.Context(), store.ConvergeRun{
-		RunID:      runID,
-		Org:        org,
-		NodeName:   msg.NodeName,
-		Status:     "started",
-		StartTime:  parseTimeOr(msg.StartTime, time.Now()),
-		RawMessage: a.rawToStore(r, org, raw),
+		RunID:         runID,
+		Org:           org,
+		NodeName:      msg.NodeName,
+		Status:        "started",
+		StartTime:     parseTimeOr(msg.StartTime, time.Now()),
+		ResourcesKept: store.ResourcesAll,
+		RawMessage:    rawToStore(conv, raw),
 	})
 }
 
-// rawToStore returns the raw message to store with a run in org: raw, or
-// nil when org's retention settings keep none (raw_messages "none"). The
-// setting comes from an in-memory cache, not a database read per message.
-func (a *API) rawToStore(r *http.Request, org string, raw []byte) []byte {
-	if a.opts.RetentionCache.RawMessages(r.Context(), org) == store.RawMessagesNone {
+// rawToStore returns the raw message to store with a run under conv, an
+// org's settings: raw, or nil when they keep none (raw_messages "none").
+// Ingest reads the settings from an in-memory cache, not the database.
+func rawToStore(conv store.ConvergeRetention, raw []byte) []byte {
+	if conv.RawMessages == store.RawMessagesNone {
 		return nil
 	}
 	return raw
+}
+
+// resourcesToStore returns the resources to store with a run under conv,
+// and what they hold (ConvergeRun.ResourcesKept): all of them, or under
+// converge_runs.resources "changed", only the updated and failed ones. The
+// raw message keeps them all either way.
+func resourcesToStore(conv store.ConvergeRetention, all []automate.Resource) ([]automate.Resource, string) {
+	if conv.Resources != store.ResourcesChanged {
+		return all, store.ResourcesAll
+	}
+	if all == nil {
+		return nil, store.ResourcesChanged
+	}
+	changed := []automate.Resource{}
+	for _, res := range all {
+		if store.ResourceChanged(res.Status) {
+			changed = append(changed, res)
+		}
+	}
+	return changed, store.ResourcesChanged
 }
 
 func (a *API) ingestRunConverge(r *http.Request, raw []byte) error {
@@ -111,7 +136,10 @@ func (a *API) ingestRunConverge(r *http.Request, raw []byte) error {
 		return nil
 	}
 
-	resources, err := json.Marshal(msg.Resources)
+	ctx := r.Context()
+	conv := a.opts.RetentionCache.Converge(ctx, org)
+	keep, kept := resourcesToStore(conv, msg.Resources)
+	resources, err := json.Marshal(keep)
 	if err != nil {
 		return err
 	}
@@ -122,7 +150,6 @@ func (a *API) ingestRunConverge(r *http.Request, raw []byte) error {
 		}
 	}
 
-	ctx := r.Context()
 	endTime := parseTimePtr(msg.EndTime)
 	if err := a.opts.Runs.Upsert(ctx, store.ConvergeRun{
 		RunID:                runID,
@@ -135,8 +162,9 @@ func (a *API) ingestRunConverge(r *http.Request, raw []byte) error {
 		UpdatedResourceCount: &msg.UpdatedResourceCount,
 		RunList:              msg.RunList,
 		Resources:            resources,
+		ResourcesKept:        kept,
 		Error:                errJSON,
-		RawMessage:           a.rawToStore(r, org, raw),
+		RawMessage:           rawToStore(conv, raw),
 	}); err != nil {
 		return err
 	}

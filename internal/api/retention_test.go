@@ -23,6 +23,7 @@ type retentionBody struct {
 		KeepPerNode int    `json:"keep_per_node"`
 		MaxAgeDays  int    `json:"max_age_days"`
 		RawMessages string `json:"raw_messages"`
+		Resources   string `json:"resources"`
 	} `json:"converge_runs"`
 	ComplianceReports struct {
 		KeepPerNode int `json:"keep_per_node"`
@@ -64,7 +65,7 @@ func TestRetentionDefaultsAndPermission(t *testing.T) {
 	if code != http.StatusOK {
 		t.Fatalf("GET = %d %s", code, b)
 	}
-	want := `{"org":"` + e.org + `","converge_runs":{"keep_per_node":0,"max_age_days":0,"raw_messages":"all"},"compliance_reports":{"keep_per_node":0,"max_age_days":0},"updated_at":null,"updated_by":"","last_prune":null}`
+	want := `{"org":"` + e.org + `","converge_runs":{"keep_per_node":0,"max_age_days":0,"raw_messages":"all","resources":"all"},"compliance_reports":{"keep_per_node":0,"max_age_days":0},"updated_at":null,"updated_by":"","last_prune":null}`
 	if got := strings.TrimSpace(string(b)); got != want {
 		t.Errorf("GET with nothing saved =\n%s\nwant\n%s", got, want)
 	}
@@ -105,6 +106,10 @@ func TestRetentionPutValidation(t *testing.T) {
 		{"empty body", `{}`, "converge_runs is required"},
 		{"unknown top-level field", `{"converge_runs":` + conv + `,"compliance_reports":` + comp + `,"org":"other"}`, `unknown field "org"`},
 		{"unknown nested field", valid(`{"keep_per_node":0,"max_age_days":0,"raw_messages":"all","keep_days":3}`, comp), `unknown field "keep_days"`},
+		{"unknown resources", valid(`{"keep_per_node":0,"max_age_days":0,"raw_messages":"all","resources":"updated"}`, comp), `converge_runs.resources must be "all" or "changed", not "updated"`},
+		{"empty resources", valid(`{"keep_per_node":0,"max_age_days":0,"raw_messages":"all","resources":""}`, comp), `converge_runs.resources must be "all" or "changed", not ""`},
+		{"resources not a string", valid(`{"keep_per_node":0,"max_age_days":0,"raw_messages":"all","resources":true}`, comp), "invalid JSON body"},
+		{"resources alone", valid(`{"resources":"changed"}`, comp), "converge_runs.keep_per_node is required"},
 		{"wrong type", valid(`{"keep_per_node":"5","max_age_days":0,"raw_messages":"all"}`, comp), "invalid JSON body"},
 		{"fraction", valid(`{"keep_per_node":1.5,"max_age_days":0,"raw_messages":"all"}`, comp), "invalid JSON body"},
 		{"not JSON", `keep everything`, "invalid JSON body"},
@@ -133,6 +138,9 @@ func TestRetentionPutSavesAndAnswers(t *testing.T) {
 		got.ComplianceReports.KeepPerNode != 1 || got.ComplianceReports.MaxAgeDays != 0 {
 		t.Errorf("PUT answered %s", b)
 	}
+	if got.ConvergeRuns.Resources != "all" {
+		t.Errorf("PUT without resources answered resources %q, want the default all", got.ConvergeRuns.Resources)
+	}
 	if got.UpdatedBy != e.org+"-admin" {
 		t.Errorf("updated_by = %q, want the key's name %q", got.UpdatedBy, e.org+"-admin")
 	}
@@ -158,11 +166,11 @@ func TestRetentionPutSavesAndAnswers(t *testing.T) {
 
 	// The pass record shows up in GET.
 	at := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
-	if err := e.retention.RecordPrune(context.Background(), e.org, store.PruneResult{At: at, ConvergeRunsDeleted: 3, RawMessagesCleared: 9}); err != nil {
+	if err := e.retention.RecordPrune(context.Background(), e.org, store.PruneResult{At: at, ConvergeRunsDeleted: 3, RawMessagesCleared: 9, ResourcesTrimmed: 4}); err != nil {
 		t.Fatal(err)
 	}
 	_, b4, _ := e.do(e.admin, "GET", "/api/v0/retention", nil)
-	if lp := string(decodeRetention(t, b4).LastPrune); lp != `{"at":"2026-12-16T12:00:00Z","converge_runs_deleted":3,"compliance_reports_deleted":0,"raw_messages_cleared":9,"error":""}` {
+	if lp := string(decodeRetention(t, b4).LastPrune); lp != `{"at":"2026-12-16T12:00:00Z","converge_runs_deleted":3,"compliance_reports_deleted":0,"raw_messages_cleared":9,"resources_trimmed":4,"error":""}` {
 		t.Errorf("last_prune = %s", lp)
 	}
 
@@ -284,13 +292,13 @@ func TestRunListIsLight(t *testing.T) {
 		if string(r["Resources"]) != "null" || string(r["RawMessage"]) != "null" {
 			t.Errorf("listed run carries Resources %.40s / RawMessage %.40s, want null", r["Resources"], r["RawMessage"])
 		}
-		for _, field := range []string{"RunID", "Org", "NodeName", "Status", "StartTime", "EndTime", "TotalResourceCount", "UpdatedResourceCount", "RunList", "Error"} {
+		for _, field := range []string{"RunID", "Org", "NodeName", "Status", "StartTime", "EndTime", "TotalResourceCount", "UpdatedResourceCount", "RunList", "ResourcesKept", "Error"} {
 			if _, ok := r[field]; !ok {
 				t.Errorf("listed run lacks %s", field)
 			}
 		}
-		if string(r["Status"]) != `"success"` || string(r["TotalResourceCount"]) != "2" {
-			t.Errorf("listed run's summary = %s / %s", r["Status"], r["TotalResourceCount"])
+		if string(r["Status"]) != `"success"` || string(r["TotalResourceCount"]) != "2" || string(r["ResourcesKept"]) != `"all"` {
+			t.Errorf("listed run's summary = %s / %s / %s", r["Status"], r["TotalResourceCount"], r["ResourcesKept"])
 		}
 	}
 
@@ -311,5 +319,166 @@ func TestRunListIsLight(t *testing.T) {
 	}
 	if code, b, _ := e.do(reader, "GET", "/api/v0/nodes/many/runs", nil); code != http.StatusOK || strings.Count(string(b), `"RunID"`) != 50 {
 		t.Errorf("no limit listed %d runs (%d), want the default 50", strings.Count(string(b), `"RunID"`), code)
+	}
+}
+
+// converge_runs.resources is optional in a PUT: left out (as cinc-dashboard
+// 0.1.6 does) or null, the saved value stays as it is.
+func TestRetentionPutResources(t *testing.T) {
+	e := newTestEnv(t, nil)
+	put := func(resources string) retentionBody {
+		t.Helper()
+		body := `{"converge_runs":{"keep_per_node":3,"max_age_days":0,"raw_messages":"latest"` + resources + `},"compliance_reports":{"keep_per_node":1,"max_age_days":0}}`
+		code, b, _ := e.do(e.admin, "PUT", "/api/v0/retention", []byte(body))
+		if code != http.StatusOK {
+			t.Fatalf("PUT %s = %d %s", body, code, b)
+		}
+		return decodeRetention(t, b)
+	}
+	if got := put(`,"resources":"changed"`); got.ConvergeRuns.Resources != "changed" || got.ConvergeRuns.KeepPerNode != 3 {
+		t.Errorf("PUT resources changed answered %+v", got.ConvergeRuns)
+	}
+	if mode := e.cache.Resources(context.Background(), e.org); mode != "changed" {
+		t.Errorf("cache after PUT = %q, want changed", mode)
+	}
+	if got := put(``); got.ConvergeRuns.Resources != "changed" {
+		t.Errorf("PUT without resources answered %q, want the saved changed", got.ConvergeRuns.Resources)
+	}
+	if got := put(`,"resources":null`); got.ConvergeRuns.Resources != "changed" {
+		t.Errorf("PUT with resources null answered %q, want the saved changed", got.ConvergeRuns.Resources)
+	}
+	code, b, _ := e.do(e.admin, "GET", "/api/v0/retention", nil)
+	if code != http.StatusOK || !strings.Contains(string(b), `"raw_messages":"latest","resources":"changed"}`) {
+		t.Errorf("GET = %d %s, want resources changed", code, b)
+	}
+	if got := put(`,"resources":"all"`); got.ConvergeRuns.Resources != "all" {
+		t.Errorf("PUT resources all answered %q", got.ConvergeRuns.Resources)
+	}
+	if mode := e.cache.Resources(context.Background(), e.org); mode != "all" {
+		t.Errorf("cache after PUT = %q, want all", mode)
+	}
+}
+
+// mixedRunConverge returns runConverge with its resources replaced by one
+// of each status chef-client sends, and its counts set to match.
+func mixedRunConverge(t *testing.T, runConverge []byte) []byte {
+	t.Helper()
+	var m map[string]any
+	if err := json.Unmarshal(runConverge, &m); err != nil {
+		t.Fatal(err)
+	}
+	var resources []any
+	for _, st := range []string{"up-to-date", "updated", "skipped", "failed", "unprocessed", "up-to-date"} {
+		resources = append(resources, map[string]any{"type": "file", "name": "/etc/" + st, "id": "/etc/" + st,
+			"after": map[string]any{}, "before": map[string]any{}, "duration": "1", "delta": "", "ignore_failure": false,
+			"result": "create", "status": st})
+	}
+	m["resources"], m["total_resource_count"], m["updated_resource_count"] = resources, 6, 1
+	out, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// Under resources "changed", ingest stores only the updated and failed
+// resources and marks the run changed; the counts and the raw message stay
+// as sent. Runs read changed or all in the list and the detail.
+func TestIngestHonorsResourcesChanged(t *testing.T) {
+	e := newTestEnv(t, nil)
+	server := e.mint("server", mustPreset(t, "server", nil), nil)
+	reader := e.mint("reader", mustPreset(t, "read-only", nil), nil)
+	ingest := func(msgs ...[]byte) {
+		t.Helper()
+		for _, m := range msgs {
+			if code, b, _ := e.do(server, "POST", "/data-collector/v0", m); code != http.StatusOK {
+				t.Fatalf("ingest = %d %s", code, b)
+			}
+		}
+	}
+	type runBody struct {
+		Resources            []struct{ Name, Status string }
+		ResourcesKept        string
+		TotalResourceCount   int
+		UpdatedResourceCount int
+		RawMessage           struct {
+			Resources []json.RawMessage `json:"resources"`
+		}
+	}
+	getRun := func(id string) runBody {
+		t.Helper()
+		code, b, _ := e.do(reader, "GET", "/api/v0/runs/"+id, nil)
+		if code != http.StatusOK {
+			t.Fatalf("GET run = %d %s", code, b)
+		}
+		var r runBody
+		if err := json.Unmarshal(b, &r); err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+
+	before, s1, c1 := runMessages(t, e.org, "web01", time.Now().Add(-time.Hour))
+	ingest(s1, mixedRunConverge(t, c1))
+	if r := getRun(before); len(r.Resources) != 6 || r.ResourcesKept != "all" {
+		t.Fatalf("with the defaults, run kept %d resources (%s), want 6 (all)", len(r.Resources), r.ResourcesKept)
+	}
+
+	body := `{"converge_runs":{"keep_per_node":0,"max_age_days":0,"raw_messages":"all","resources":"changed"},"compliance_reports":{"keep_per_node":0,"max_age_days":0}}`
+	if code, b, _ := e.do(e.admin, "PUT", "/api/v0/retention", []byte(body)); code != http.StatusOK {
+		t.Fatalf("PUT = %d %s", code, b)
+	}
+
+	after, s2, c2 := runMessages(t, e.org, "web01", time.Now())
+	ingest(s2)
+	// A started run has no resources yet, and reads all.
+	if r := getRun(after); len(r.Resources) != 0 || r.ResourcesKept != "all" {
+		t.Errorf("started run = %+v, want no resources, kept all", r)
+	}
+	ingest(mixedRunConverge(t, c2))
+	r := getRun(after)
+	var names []string
+	for _, res := range r.Resources {
+		names = append(names, res.Name+":"+res.Status)
+	}
+	if strings.Join(names, ",") != "/etc/updated:updated,/etc/failed:failed" || r.ResourcesKept != "changed" {
+		t.Errorf("under changed, run kept %v (%s), want the updated and failed ones (changed)", names, r.ResourcesKept)
+	}
+	if r.TotalResourceCount != 6 || r.UpdatedResourceCount != 1 {
+		t.Errorf("counts = %d/%d, want 6/1 as sent", r.TotalResourceCount, r.UpdatedResourceCount)
+	}
+	if len(r.RawMessage.Resources) != 6 {
+		t.Errorf("the raw message holds %d resources, want all 6 as sent", len(r.RawMessage.Resources))
+	}
+	// Ingest leaves runs already stored to the pruner.
+	if r := getRun(before); len(r.Resources) != 6 || r.ResourcesKept != "all" {
+		t.Errorf("the earlier run = %d resources (%s), want 6 (all)", len(r.Resources), r.ResourcesKept)
+	}
+
+	// The list says what each run's resources hold.
+	code, b, _ := e.do(reader, "GET", "/api/v0/nodes/web01/runs", nil)
+	if code != http.StatusOK {
+		t.Fatalf("list = %d %s", code, b)
+	}
+	var list []struct {
+		RunID, ResourcesKept string
+		Resources            json.RawMessage
+	}
+	if err := json.Unmarshal(b, &list); err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 2 || list[0].RunID != after || list[0].ResourcesKept != "changed" || list[1].ResourcesKept != "all" || string(list[0].Resources) != "null" {
+		t.Errorf("list = %s, want the new run changed, the earlier all, both without resources", b)
+	}
+
+	// A run_converge with no resources at all is stored as before.
+	empty, s3, c3 := runMessages(t, e.org, "web02", time.Now())
+	var m map[string]any
+	_ = json.Unmarshal(c3, &m)
+	delete(m, "resources")
+	c3, _ = json.Marshal(m)
+	ingest(s3, c3)
+	if got, err := e.runs.Get(context.Background(), empty); err != nil || string(got.Resources) != "null" || got.ResourcesKept != "changed" {
+		t.Errorf("run with no resources = %+v, %v; want null resources, kept changed", got, err)
 	}
 }

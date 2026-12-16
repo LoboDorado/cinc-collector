@@ -20,7 +20,13 @@ type ConvergeRun struct {
 	UpdatedResourceCount *int
 	RunList              json.RawMessage
 	Resources            json.RawMessage // nil in ListByNode's results
-	Error                json.RawMessage
+	// ResourcesKept says what Resources holds: ResourcesAll, as the run
+	// reported them, or ResourcesChanged, only the updated and failed ones
+	// (the org's resources retention setting). Upsert stores an empty one
+	// as ResourcesAll. A run that has only started has no Resources yet,
+	// and reads ResourcesAll.
+	ResourcesKept string
+	Error         json.RawMessage
 	// RawMessage is the latest data-collector message for the run, as
 	// received. It's nil in ListByNode's results, when the org's retention
 	// settings dropped it, and on ingest when they say to store none.
@@ -39,12 +45,15 @@ func NewRunStore(db *DB) *RunStore { return &RunStore{db: db} }
 // the same run_id, so later messages for the same run overwrite earlier
 // ones rather than producing duplicate rows.
 func (s *RunStore) Upsert(ctx context.Context, r ConvergeRun) error {
+	if r.ResourcesKept == "" {
+		r.ResourcesKept = ResourcesAll
+	}
 	_, err := s.db.Pool.Exec(ctx, `
 		INSERT INTO converge_runs (
 			run_id, org, node_name, status, start_time, end_time,
 			total_resource_count, updated_resource_count,
-			run_list, resources, error, raw_message
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+			run_list, resources, error, raw_message, resources_kept
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
 		ON CONFLICT (run_id) DO UPDATE SET
 			status = EXCLUDED.status,
 			end_time = EXCLUDED.end_time,
@@ -53,11 +62,12 @@ func (s *RunStore) Upsert(ctx context.Context, r ConvergeRun) error {
 			run_list = EXCLUDED.run_list,
 			resources = EXCLUDED.resources,
 			error = EXCLUDED.error,
-			raw_message = EXCLUDED.raw_message
+			raw_message = EXCLUDED.raw_message,
+			resources_kept = EXCLUDED.resources_kept
 	`,
 		r.RunID, r.Org, r.NodeName, r.Status, r.StartTime, r.EndTime,
 		r.TotalResourceCount, r.UpdatedResourceCount,
-		r.RunList, r.Resources, r.Error, nullableJSON(r.RawMessage),
+		r.RunList, r.Resources, r.Error, nullableJSON(r.RawMessage), r.ResourcesKept,
 	)
 	if err != nil {
 		return fmt.Errorf("store: upsert converge run: %w", err)
@@ -71,13 +81,13 @@ func (s *RunStore) Get(ctx context.Context, runID string) (*ConvergeRun, error) 
 	err := s.db.Pool.QueryRow(ctx, `
 		SELECT run_id, org, node_name, status, start_time, end_time,
 		       total_resource_count, updated_resource_count,
-		       run_list, resources, error, raw_message
+		       run_list, resources, resources_kept, error, raw_message
 		  FROM converge_runs
 		 WHERE run_id = $1
 	`, runID).Scan(
 		&r.RunID, &r.Org, &r.NodeName, &r.Status, &r.StartTime, &r.EndTime,
 		&r.TotalResourceCount, &r.UpdatedResourceCount,
-		&r.RunList, &r.Resources, &r.Error, &r.RawMessage,
+		&r.RunList, &r.Resources, &r.ResourcesKept, &r.Error, &r.RawMessage,
 	)
 	if err != nil {
 		if isNoRows(err) {
@@ -90,7 +100,8 @@ func (s *RunStore) Get(ctx context.Context, runID string) (*ConvergeRun, error) 
 
 // ListByNode returns runs for org/node, most recent first, up to limit
 // (50 if limit is 0 or less). It leaves out each run's Resources and
-// RawMessage, which can be a megabyte a run; Get returns them.
+// RawMessage, which can be a megabyte a run; Get returns them. Each run's
+// ResourcesKept is there, saying what Get's Resources would hold.
 func (s *RunStore) ListByNode(ctx context.Context, org, node string, limit int) ([]ConvergeRun, error) {
 	if limit <= 0 {
 		limit = 50
@@ -98,7 +109,7 @@ func (s *RunStore) ListByNode(ctx context.Context, org, node string, limit int) 
 	rows, err := s.db.Pool.Query(ctx, `
 		SELECT run_id, org, node_name, status, start_time, end_time,
 		       total_resource_count, updated_resource_count,
-		       run_list, error
+		       run_list, resources_kept, error
 		  FROM converge_runs
 		 WHERE org = $1 AND node_name = $2
 		 ORDER BY start_time DESC
@@ -115,7 +126,7 @@ func (s *RunStore) ListByNode(ctx context.Context, org, node string, limit int) 
 		if err := rows.Scan(
 			&r.RunID, &r.Org, &r.NodeName, &r.Status, &r.StartTime, &r.EndTime,
 			&r.TotalResourceCount, &r.UpdatedResourceCount,
-			&r.RunList, &r.Error,
+			&r.RunList, &r.ResourcesKept, &r.Error,
 		); err != nil {
 			return nil, fmt.Errorf("store: scan converge run: %w", err)
 		}
