@@ -129,8 +129,8 @@ func (a *API) handleSearchReports(w http.ResponseWriter, r *http.Request) {
 // configured, everything is visible.
 func (a *API) inKeyOrg(r *http.Request, org string) bool {
 	// Org names, not secrets: the key itself was already verified by
-	// auth.Middleware.
-	return a.auth == nil || auth.TokenOrg(r.Context()) == org // nosemgrep: go-timing-attack-string-comparison
+	// auth.Middleware. nogrep: go-timing-attack-string-comparison
+	return a.auth == nil || auth.TokenOrg(r.Context()) == org
 }
 
 func queryLimit(r *http.Request) int {
