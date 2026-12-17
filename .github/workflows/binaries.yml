@@ -18,7 +18,11 @@ jobs:
           fetch-depth: 0 # `make dist` names the version with `git describe`
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
-          go-version-file: go.mod
+          # The latest 1.27 patch, as the release image's golang:1.27 is, not
+          # go.mod's minimum: the binaries carry the standard library, and
+          # with it every fix up to the build.
+          go-version: '1.27'
+          check-latest: true
           # No cache in a release build: the Actions cache is shared across refs,
           # so a poisoned entry from a lower-trust run would ship in the assets.
           cache: false
