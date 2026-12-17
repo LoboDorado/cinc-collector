@@ -53,7 +53,7 @@ Every error response is JSON: `{"error": ["message", ...]}`.
 
 Every route but `/_status` and `/_stats` takes an API key as `Authorization: Bearer <key>`. The ingest endpoint also accepts `X-Data-Collector-Token: <key>`, since neither of its real callers (chef-client's `data_collector` handler, reaching it via cinc-server-ng's reverse proxy, which injects this header, and InSpec's own `automate` reporter, which sends it directly) can be reconfigured to send `Authorization: Bearer` instead.
 
-A key belongs to one org, and everything it does is scoped to that org. It holds explicit permissions: `reports:write`, `reports:read`, `profiles:read`, `profiles:write` and `profiles:delete` (each for named namespaces, or `*`), `namespaces:admin`, `keys:admin`, and `retention:admin`. Presets cover the usual cases: `server`, `ingest`, `read-only`, `publisher`, and `admin`. A key may expire. Manage keys and namespaces over the API (with a `keys:admin` or `namespaces:admin` key) or with the CLI:
+A key belongs to one org, and everything it does is scoped to that org. It holds explicit permissions: `reports:write`, `reports:read`, `profiles:read`, `profiles:write` and `profiles:delete` (each for named namespaces, or `*`), `namespaces:admin`, `keys:admin`, and `retention:admin`, plus `reports:write-any-org`, which lets cinc-server-ng's key file runs for every org it serves and is granted only with the CLI. Presets cover the usual cases: `server`, `ingest`, `read-only`, `publisher`, and `admin`. A key may expire. Manage keys and namespaces over the API (with a `keys:admin` or `namespaces:admin` key) or with the CLI:
 
 ```sh
 cinc-collector token create -org <org> -name <name> -preset <preset> [-namespaces a,b] [-expires 90d] [-description ...]

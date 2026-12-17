@@ -96,6 +96,14 @@ func (a *API) handleCreateKey(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	// A keys:admin key administers its own org; a permission reaching past
+	// it (reports:write-any-org) is the CLI's alone to grant.
+	for _, gr := range grants {
+		if gr.Permission.CLIOnly() {
+			writeError(w, http.StatusForbidden, string(gr.Permission)+" can only be granted with the cinc-collector CLI")
+			return
+		}
+	}
 	if req.ExpiresAt != nil && !req.ExpiresAt.After(a.opts.Now()) {
 		writeError(w, http.StatusBadRequest, "expires_at must be in the future")
 		return

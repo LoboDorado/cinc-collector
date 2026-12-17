@@ -44,11 +44,17 @@ func NewRunStore(db *DB) *RunStore { return &RunStore{db: db} }
 // Upsert records a converge run. run_start and run_converge messages share
 // the same run_id, so later messages for the same run overwrite earlier
 // ones rather than producing duplicate rows.
+//
+// Only within one org: a run_id already stored under another org is left
+// alone and answered with ErrOtherOrg, so no key can overwrite another
+// org's run by sending its id. (The DO UPDATE's WHERE skips the row, and
+// RETURNING then gives none.)
 func (s *RunStore) Upsert(ctx context.Context, r ConvergeRun) error {
 	if r.ResourcesKept == "" {
 		r.ResourcesKept = ResourcesAll
 	}
-	_, err := s.db.Pool.Exec(ctx, `
+	var stored string
+	err := s.db.Pool.QueryRow(ctx, `
 		INSERT INTO converge_runs (
 			run_id, org, node_name, status, start_time, end_time,
 			total_resource_count, updated_resource_count,
@@ -64,11 +70,16 @@ func (s *RunStore) Upsert(ctx context.Context, r ConvergeRun) error {
 			error = EXCLUDED.error,
 			raw_message = EXCLUDED.raw_message,
 			resources_kept = EXCLUDED.resources_kept
+		WHERE converge_runs.org = EXCLUDED.org
+		RETURNING run_id
 	`,
 		r.RunID, r.Org, r.NodeName, r.Status, r.StartTime, r.EndTime,
 		r.TotalResourceCount, r.UpdatedResourceCount,
 		r.RunList, r.Resources, r.Error, nullableJSON(r.RawMessage), r.ResourcesKept,
-	)
+	).Scan(&stored)
+	if isNoRows(err) {
+		return ErrOtherOrg
+	}
 	if err != nil {
 		return fmt.Errorf("store: upsert converge run: %w", err)
 	}

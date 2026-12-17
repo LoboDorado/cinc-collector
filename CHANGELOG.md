@@ -7,6 +7,33 @@ patch version, features included.
 
 ## Unreleased
 
+### Security
+
+- A key files runs only under its own org. Before, a `run_start` or
+  `run_converge` went under whatever org its `organization_name` named, so
+  any key that could send reports could file runs in another org. A run
+  naming another org is now refused with 403, and logged at WARN with the
+  key's name and both orgs.
+- A run whose `run_id` another org already holds is refused with 409, and
+  that org's run is left alone. Before, sending another org's run id
+  overwrote that run's status, resources and raw message.
+- New permission `reports:write-any-org`: with `reports:write`, it lets a
+  key file runs under any org they name. That's for cinc-server-ng's
+  forwarding key when the server serves more than one org. It reaches past
+  the key's org, so only the CLI grants it: `POST /api/v0/keys` refuses it
+  with 403, and no preset includes it, not even `admin`.
+- **Upgrading:** a cinc-server-ng that serves more than one org needs its
+  key given the new permission, or its other orgs' runs are refused:
+  `cinc-collector token update -name <key> -permissions 'reports:write; reports:write-any-org; profiles:read'`.
+  A server with one org, whose key is in that org, needs nothing.
+  Compliance reports name no org, so they still go under the key's org.
+- Release binaries are built with the latest Go 1.27 patch rather than
+  `go.mod`'s minimum, so they carry every standard-library fix. The
+  Dockerfile's base images are pinned by digest.
+- `SECURITY.md` says how to report a vulnerability privately.
+
+### CI
+
 - Release images on GHCR now carry an SPDX SBOM and a signed SLSA
   provenance attestation, as cinc-server-ng's and cinc-dashboard's do.
   Verify one with
@@ -18,6 +45,10 @@ patch version, features included.
   database-backed test, not only `internal/store`'s. A security scan
   (xgrep) runs on pull requests and `main`, and every action is pinned by
   commit SHA.
+- `govulncheck` checks the dependencies and the standard library for known
+  vulnerabilities the code can reach. Dependabot updates Go modules,
+  actions and base images weekly. The SereneDB test image and the xgrep
+  scanner are pinned. No checkout leaves the job's token on disk.
 
 ## 0.2.0 - 2026-12-16
 

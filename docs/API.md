@@ -27,6 +27,7 @@ A key holds a set of **permissions**:
 | Permission | Allows | Scoped to namespaces |
 |---|---|---|
 | `reports:write` | sending reports to `POST /data-collector/v0` | no |
+| `reports:write-any-org` | with `reports:write`, filing runs under any org they name (CLI only, below) | no |
 | `reports:read` | the node, run, and compliance report routes | no |
 | `profiles:read` | listing namespaces and profiles, downloading tarballs | no |
 | `profiles:write` | publishing a profile version | yes |
@@ -56,6 +57,18 @@ Most keys use a **preset**:
 | `read-only` | `reports:read`, `profiles:read` | dashboards, auditors |
 | `publisher` | `profiles:read`, plus `profiles:write` and `profiles:delete` on given namespaces | people and CI pipelines that publish profiles |
 | `admin` | everything, on every namespace: `reports:write`, `reports:read`, `profiles:read`, `profiles:write=*`, `profiles:delete=*`, `namespaces:admin`, `keys:admin`, `retention:admin` | cinc-dashboard; administrators |
+
+`reports:write-any-org` is the one permission that reaches past the key's
+org. Only cinc-server-ng's forwarding key needs it, and only when the server
+serves more than one org: the server forwards every org's reports with that
+one key. No preset includes it (not even `admin`), and `POST /api/v0/keys`
+refuses it with 403, so a `keys:admin` key can't hand it out. Grant it with
+the CLI:
+
+```sh
+cinc-collector token update -name cinc-server-ng-proxy \
+  -permissions 'reports:write; reports:write-any-org; profiles:read'
+```
 
 `retention:admin` came in with migration 00009, which gave it to every key
 that already held `keys:admin`, so keys made from the `admin` preset before
@@ -228,10 +241,23 @@ Revokes a key. Needs `keys:admin`. 404 if the org has no such key.
 
 | Route | Permission |
 |---|---|
-| `POST /data-collector/v0` | `reports:write`. chef-client `run_start`/`run_converge` messages and InSpec `automate` reporter reports |
+| `POST /data-collector/v0` | `reports:write`. chef-client `run_start`/`run_converge` messages and InSpec `automate` reporter reports. A run goes under the org it names (`organization_name`), or the key's own org if it names none |
 | `GET /api/v0/nodes`, `/api/v0/nodes/{name}`, `/api/v0/nodes/{name}/runs`, `/api/v0/nodes/{name}/compliance` | `reports:read`. The run list leaves out each run's `Resources` and `RawMessage` (below) |
 | `GET /api/v0/runs/{run_id}`, `/api/v0/compliance/reports/{report_id}` | `reports:read`. Another org's run or report is a 404 |
 | `GET /api/v0/compliance/search?q=...` | `reports:read` |
+
+Which org a report is filed under:
+
+- A run naming another org than its key's is refused with 403 (`this key
+  files runs only under org "a", not "b"`), unless the key holds
+  `reports:write-any-org`.
+- A run whose `run_id` another org already holds is refused with 409, and
+  that org's run is left alone.
+- A compliance report names no org, so it always goes under the key's org.
+  So a cinc-server-ng serving several orgs files every org's compliance
+  reports under its key's org.
+
+Both refusals are logged at WARN with the key's name and the two orgs.
 
 A compliance report's `Status` is one of:
 

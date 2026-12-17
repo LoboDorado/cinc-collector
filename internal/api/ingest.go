@@ -2,6 +2,8 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -42,6 +44,19 @@ func (a *API) handleIngest(w http.ResponseWriter, r *http.Request) {
 	case automate.KindComplianceReport:
 		kindName, err = "inspec_report", a.ingestComplianceReport(r, raw)
 	}
+	var wrongOrg *wrongOrgError
+	switch {
+	case errors.As(err, &wrongOrg):
+		// A misconfigured client, or a key used where it shouldn't be: worth
+		// a line either way. It names the key, never its value.
+		slog.Warn("ingest: refused a run for another org", "kind", kindName, "key", requestKeyName(r), "key_org", wrongOrg.keyOrg, "named_org", wrongOrg.named)
+		writeError(w, http.StatusForbidden, wrongOrg.Error())
+		return
+	case errors.Is(err, store.ErrOtherOrg):
+		slog.Warn("ingest: refused a run whose id another org holds", "kind", kindName, "key", requestKeyName(r))
+		writeError(w, http.StatusConflict, "this run id belongs to another org")
+		return
+	}
 	if err != nil {
 		// The client only ever sees "failed to store message", so this log
 		// line is the one place the real cause (a payload this collector
@@ -55,15 +70,50 @@ func (a *API) handleIngest(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, struct{}{})
 }
 
+// wrongOrgError is a run naming an org its key may not file under.
+type wrongOrgError struct{ named, keyOrg string }
+
+func (e *wrongOrgError) Error() string {
+	return fmt.Sprintf("this key files runs only under org %q, not %q", e.keyOrg, e.named)
+}
+
+// runOrg returns the org a run_start or run_converge is filed under: the
+// org it names, or the key's own when it names none. A key may name only
+// its own org, unless it also holds reports:write-any-org, as the one key
+// cinc-server-ng forwards every org's reports with does; anything else is
+// a *wrongOrgError. (Compliance reports name no org, so they always go to
+// the key's.) With no key store configured, the named org is taken as is.
+func (a *API) runOrg(r *http.Request, named string) (string, error) {
+	if a.auth == nil {
+		return named, nil
+	}
+	keyOrg := auth.TokenOrg(r.Context())
+	if named == "" || named == keyOrg || a.allows(r, auth.ReportsAnyOrg, "") {
+		if named == "" {
+			return keyOrg, nil
+		}
+		return named, nil
+	}
+	return "", &wrongOrgError{named: named, keyOrg: keyOrg}
+}
+
+// requestKeyName returns the request's key's name, for a log line, or "".
+func requestKeyName(r *http.Request) string {
+	if p := auth.PrincipalFrom(r.Context()); p != nil {
+		return p.Name
+	}
+	return ""
+}
+
 func (a *API) ingestRunStart(r *http.Request, raw []byte) error {
 	var msg automate.RunStartMessage
 	if err := json.Unmarshal(raw, &msg); err != nil {
 		return err
 	}
 
-	org := msg.OrganizationName
-	if org == "" {
-		org = auth.TokenOrg(r.Context())
+	org, err := a.runOrg(r, msg.OrganizationName)
+	if err != nil {
+		return err
 	}
 	runID := strOrEmpty(msg.RunID)
 	if runID == "" {
@@ -124,9 +174,9 @@ func (a *API) ingestRunConverge(r *http.Request, raw []byte) error {
 		return err
 	}
 
-	org := msg.OrganizationName
-	if org == "" {
-		org = auth.TokenOrg(r.Context())
+	org, err := a.runOrg(r, msg.OrganizationName)
+	if err != nil {
+		return err
 	}
 	runID := strOrEmpty(msg.RunID)
 	if runID == "" {

@@ -45,6 +45,8 @@ func TestPresets(t *testing.T) {
 		{"ingest", nil, "reports:write"},
 		{"read-only", nil, "reports:read; profiles:read"},
 		{"publisher", []string{"security"}, "profiles:read; profiles:write=security; profiles:delete=security"},
+		// admin is everything in the org, and nothing past it: no
+		// reports:write-any-org.
 		{"admin", nil, "reports:write; reports:read; profiles:read; profiles:write=*; profiles:delete=*; namespaces:admin; keys:admin; retention:admin"},
 	} {
 		g, err := Preset(tc.preset, tc.namespaces)
@@ -134,5 +136,41 @@ func TestValidNamespaceName(t *testing.T) {
 		if ValidNamespaceName(bad) {
 			t.Errorf("ValidNamespaceName(%q) = true, want false", bad)
 		}
+	}
+}
+
+// reports:write-any-org reaches past the key's org, so it's CLI-only, comes
+// in no preset, and means nothing without reports:write.
+func TestReportsAnyOrg(t *testing.T) {
+	if !ReportsAnyOrg.Known() || !ReportsAnyOrg.CLIOnly() {
+		t.Fatal("reports:write-any-org must be known and CLI-only")
+	}
+	for _, p := range AllPermissions {
+		if p != ReportsAnyOrg && p.CLIOnly() {
+			t.Errorf("%s must not be CLI-only", p)
+		}
+	}
+	for _, name := range PresetNames {
+		var ns []string
+		if name == "publisher" {
+			ns = []string{"security"}
+		}
+		g, err := Preset(name, ns)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if g.Has(ReportsAnyOrg) {
+			t.Errorf("preset %s must not include reports:write-any-org", name)
+		}
+	}
+	g, err := ParsePermissions("profiles:read; reports:write-any-org; reports:write")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := g.String(), "reports:write; reports:write-any-org; profiles:read"; got != want {
+		t.Errorf("ParsePermissions = %q, want %q", got, want)
+	}
+	if _, err := ParsePermissions("reports:write-any-org; profiles:read"); err == nil {
+		t.Error("reports:write-any-org without reports:write must be refused")
 	}
 }

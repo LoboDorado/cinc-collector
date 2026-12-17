@@ -15,20 +15,27 @@ type Permission string
 // scoped to owner namespaces; the rest apply to the key's whole org.
 // Migration 00009 gave retention:admin to every key that held keys:admin
 // when it was added.
+//
+// reports:write-any-org is the one exception to org scoping: a key holding
+// it may file a run under whatever org the report names, as the one key
+// cinc-server-ng forwards every org's reports with needs. It reaches past
+// the key's org, so only the CLI grants it (see CLIOnly), and no preset
+// includes it.
 const (
-	ReportsWrite    Permission = "reports:write"    // ingest chef-client and InSpec reports
-	ReportsRead     Permission = "reports:read"     // read nodes, runs, compliance reports, search
-	ProfilesRead    Permission = "profiles:read"    // list namespaces and profiles, download tarballs
-	ProfilesWrite   Permission = "profiles:write"   // upload a profile version (per namespace)
-	ProfilesDelete  Permission = "profiles:delete"  // delete a profile version (per namespace)
-	NamespacesAdmin Permission = "namespaces:admin" // create and delete namespaces
-	KeysAdmin       Permission = "keys:admin"       // create, list, and revoke keys
-	RetentionAdmin  Permission = "retention:admin"  // read and change the org's report retention settings
+	ReportsWrite    Permission = "reports:write"         // ingest chef-client and InSpec reports
+	ReportsAnyOrg   Permission = "reports:write-any-org" // with reports:write, file runs under any org they name
+	ReportsRead     Permission = "reports:read"          // read nodes, runs, compliance reports, search
+	ProfilesRead    Permission = "profiles:read"         // list namespaces and profiles, download tarballs
+	ProfilesWrite   Permission = "profiles:write"        // upload a profile version (per namespace)
+	ProfilesDelete  Permission = "profiles:delete"       // delete a profile version (per namespace)
+	NamespacesAdmin Permission = "namespaces:admin"      // create and delete namespaces
+	KeysAdmin       Permission = "keys:admin"            // create, list, and revoke keys
+	RetentionAdmin  Permission = "retention:admin"       // read and change the org's report retention settings
 )
 
 // AllPermissions lists every permission, in display order.
 var AllPermissions = []Permission{
-	ReportsWrite, ReportsRead, ProfilesRead, ProfilesWrite, ProfilesDelete, NamespacesAdmin, KeysAdmin, RetentionAdmin,
+	ReportsWrite, ReportsAnyOrg, ReportsRead, ProfilesRead, ProfilesWrite, ProfilesDelete, NamespacesAdmin, KeysAdmin, RetentionAdmin,
 }
 
 // AllNamespaces, as a grant's namespace, covers every namespace in the org.
@@ -36,6 +43,10 @@ const AllNamespaces = "*"
 
 // Known reports whether p is one of AllPermissions.
 func (p Permission) Known() bool { return slices.Contains(AllPermissions, p) }
+
+// CLIOnly reports whether only the CLI may grant p: the HTTP API refuses
+// it, so a keys:admin key can't hand out more than its own org.
+func (p Permission) CLIOnly() bool { return p == ReportsAnyOrg }
 
 // NamespaceScoped reports whether grants of p name the namespaces they cover.
 func (p Permission) NamespaceScoped() bool { return p == ProfilesWrite || p == ProfilesDelete }
@@ -111,10 +122,14 @@ func (g Grants) Normalize() Grants {
 
 // Validate reports the first problem with g: no permissions, an unknown
 // permission, namespaces on a permission that takes none, a
-// namespace-scoped permission without any, or a malformed namespace name.
+// namespace-scoped permission without any, a malformed namespace name, or
+// reports:write-any-org without reports:write.
 func (g Grants) Validate() error {
 	if len(g) == 0 {
 		return errors.New("no permissions given")
+	}
+	if g.Has(ReportsAnyOrg) && !g.Has(ReportsWrite) {
+		return fmt.Errorf("%s only widens %s, so it needs that too", ReportsAnyOrg, ReportsWrite)
 	}
 	for _, gr := range g {
 		if !gr.Permission.Known() {
@@ -206,6 +221,9 @@ func Preset(name string, namespaces []string) (Grants, error) {
 		}
 	case "admin":
 		for _, p := range AllPermissions {
+			if p.CLIOnly() {
+				continue // everything in the org, and nothing past it
+			}
 			gr := Grant{Permission: p}
 			if p.NamespaceScoped() {
 				gr.Namespaces = []string{AllNamespaces}

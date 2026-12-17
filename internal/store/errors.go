@@ -13,6 +13,10 @@ var ErrNotFound = errors.New("store: not found")
 // ErrConflict is returned by a Create whose row already exists.
 var ErrConflict = errors.New("store: already exists")
 
+// ErrOtherOrg is returned when a write names a row, by its id, that
+// belongs to another org: RunStore.Upsert with another org's run_id.
+var ErrOtherOrg = errors.New("store: belongs to another org")
+
 func isNoRows(err error) bool {
 	return errors.Is(err, pgx.ErrNoRows)
 }

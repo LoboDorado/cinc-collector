@@ -225,3 +225,32 @@ func uniqueName(t *testing.T, prefix string) string {
 	t.Helper()
 	return prefix + "-" + t.Name() + "-" + time.Now().Format("150405.000000000")
 }
+
+// A run_id another org already holds is left alone: no key can overwrite
+// another org's run by sending its id.
+func TestRunUpsertLeavesAnotherOrgsRunAlone(t *testing.T) {
+	db := testDB(t)
+	ctx := context.Background()
+	runs := NewRunStore(db)
+	owner, intruder := uniqueName(t, "owner"), uniqueName(t, "intruder")
+	runID := uuid.NewString()
+	start := time.Now().UTC().Truncate(time.Second)
+
+	if err := runs.Upsert(ctx, ConvergeRun{RunID: runID, Org: owner, NodeName: "n1", Status: "started", StartTime: start}); err != nil {
+		t.Fatalf("Upsert (create): %v", err)
+	}
+	if err := runs.Upsert(ctx, ConvergeRun{RunID: runID, Org: owner, NodeName: "n1", Status: "success", StartTime: start}); err != nil {
+		t.Fatalf("Upsert (same org): %v", err)
+	}
+	err := runs.Upsert(ctx, ConvergeRun{RunID: runID, Org: intruder, NodeName: "n1", Status: "failure", StartTime: start, RawMessage: []byte(`{"forged":true}`)})
+	if !errors.Is(err, ErrOtherOrg) {
+		t.Fatalf("Upsert (other org) = %v, want ErrOtherOrg", err)
+	}
+	got, err := runs.Get(ctx, runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Org != owner || got.Status != "success" || len(got.RawMessage) != 0 {
+		t.Errorf("run after another org's upsert = org %q, status %q, raw %q; want %q, success, none", got.Org, got.Status, got.RawMessage, owner)
+	}
+}
