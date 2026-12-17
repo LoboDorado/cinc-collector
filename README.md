@@ -45,7 +45,7 @@ The full reference, with request and response shapes and a CI example, is
 - `GET|POST /api/v0/keys`, `DELETE /api/v0/keys/{id}`, `GET /api/v0/whoami`: API key administration.
 - `GET|PUT /api/v0/retention`: the org's report retention settings (`retention:admin`). By default everything is kept; each replica prunes under the saved settings every hour.
 - `GET /_status`: unauthenticated health/readiness probe.
-- `GET /_stats`: Prometheus-format metrics, behind HTTP Basic auth (`-stats-user` / `CINC_COLLECTOR_STATS_PASSWORD`).
+- `GET /_stats`: Prometheus-format metrics, behind HTTP Basic auth (`-stats-user` / `CINC_COLLECTOR_STATS_PASSWORD`). With no password set it's off and answers 403.
 
 Every error response is JSON: `{"error": ["message", ...]}`.
 

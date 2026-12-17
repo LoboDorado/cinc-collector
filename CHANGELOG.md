@@ -7,6 +7,16 @@ patch version, features included.
 
 ## Unreleased
 
+### Security
+
+- `GET /_stats` was open to anyone when no stats user or password was set:
+  `checkStatsAuth` turned auth off, although the docs said an empty
+  password got a random one. It now answers 403 until
+  `CINC_COLLECTOR_STATS_PASSWORD` is set, and the collector logs at startup
+  that stats are off. It only ever exposed HTTP request counts.
+- Go modules updated (Dependabot): the AWS SDK, `pgx` 5.13.0, `goose`
+  3.30.2.
+
 ## 0.3.0 - 2026-12-17
 
 ### Security
