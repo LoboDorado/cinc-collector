@@ -20,6 +20,8 @@ jobs:
           - 7890:7890
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false # nothing here pushes with git
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: go.mod
@@ -27,6 +29,12 @@ jobs:
       - run: go vet ./...
       - name: unit tests
         run: go test ./... -race -cover
+      # Migrate once first, as `make dev-migrate` does locally: go test runs
+      # packages in parallel, and each one migrating a fresh database at the
+      # same moment collides (42P07, 40001). Once it's migrated, each test's
+      # migrate is a no-op.
+      - name: migrate the test database
+        run: go run ./cmd/cinc-collector migrate -db-dsn "postgres://postgres:postgres@localhost:7890/postgres?sslmode=disable"
       # The same variable turns on the DB-backed tests in internal/store,
       # internal/api, internal/retention and cmd/cinc-collector. Every test
       # makes its own org, so they share the one database.
@@ -39,6 +47,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false # nothing here pushes with git
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: go.mod

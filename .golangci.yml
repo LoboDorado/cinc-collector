@@ -9,7 +9,8 @@ linters:
     - govet
     - staticcheck
     - unused
-
-issues:
-  exclude-dirs:
-    - vendor
+  # vendor/ is never committed, and ./... skips it anyway; v2 moved this
+  # from issues.exclude-dirs.
+  exclusions:
+    paths:
+      - vendor
