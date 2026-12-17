@@ -1,27 +1,35 @@
 name: binaries
 
 on:
+  workflow_dispatch:
   release:
     types: [published]
 
 permissions:
-  contents: write
+  contents: write # create/upload GitHub release assets
 
 jobs:
   dist:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # `make dist` names the version with `git describe`
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: go.mod
+          # No cache in a release build: the Actions cache is shared across refs,
+          # so a poisoned entry from a lower-trust run would ship in the assets.
+          cache: false
       - run: make dist
       - name: verify the linux/amd64 archive runs
         run: |
           tar -xzf dist/cinc-collector-linux-amd64.tar.gz -C /tmp
           /tmp/cinc-collector-linux-amd64/cinc-collector version
-      - uses: softprops/action-gh-release@v2
-        with:
-          files: |
-            dist/*.tar.gz
-            dist/SHA256SUMS
+      # A manual run only builds and checks the archives.
+      - name: Publish GitHub release assets
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: gh release upload "$TAG" dist/*.tar.gz dist/SHA256SUMS --clobber

@@ -5,6 +5,9 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -16,26 +19,33 @@ jobs:
         ports:
           - 7890:7890
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: go.mod
       - run: go build ./...
       - run: go vet ./...
       - name: unit tests
         run: go test ./... -race -cover
+      # The same variable turns on the DB-backed tests in internal/store,
+      # internal/api, internal/retention and cmd/cinc-collector. Every test
+      # makes its own org, so they share the one database.
       - name: integration tests (SereneDB)
         env:
           CINC_COLLECTOR_TEST_DB_DSN: postgres://postgres:postgres@localhost:7890/postgres?sslmode=disable
-        run: go test ./internal/store/... -race -cover
+        run: go test ./... -race -cover
 
   lint:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: go.mod
-      - uses: golangci/golangci-lint-action@v6
+      - name: golangci-lint
+        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
-          version: latest
+          # Pinned so a new linter release cannot turn a green branch red
+          # without a commit. It must be built with a Go at least as new as
+          # go.mod's, or it refuses to run.
+          version: v2.16.0

@@ -7,6 +7,18 @@ patch version, features included.
 
 ## Unreleased
 
+- Release images on GHCR now carry an SPDX SBOM and a signed SLSA
+  provenance attestation, as cinc-server-ng's and cinc-dashboard's do.
+  Verify one with
+  `gh attestation verify oci://ghcr.io/<owner>/cinc-collector:<tag> --owner <owner>`.
+  Release builds use no Actions cache.
+- CI: the lint job runs again. `golangci-lint-action@v6` had installed a
+  golangci-lint built with Go 1.24, which refuses this module's Go 1.27.
+  The linter is now pinned at 2.16.0. The SereneDB step runs every
+  database-backed test, not only `internal/store`'s. A security scan
+  (xgrep) runs on pull requests and `main`, and every action is pinned by
+  commit SHA.
+
 ## 0.2.0 - 2026-12-16
 
 - The Helm chart is versioned with the app from here on: chart 0.2.0,
