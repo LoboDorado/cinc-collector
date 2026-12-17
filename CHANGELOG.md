@@ -7,6 +7,8 @@ patch version, features included.
 
 ## Unreleased
 
+## 0.3.1 - 2026-12-17
+
 ### Security
 
 - `GET /_stats` was open to anyone when no stats user or password was set:
