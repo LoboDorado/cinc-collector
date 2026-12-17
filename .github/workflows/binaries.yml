@@ -16,7 +16,7 @@ jobs:
         with:
           persist-credentials: false # nothing here pushes with git
           fetch-depth: 0 # `make dist` names the version with `git describe`
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           # The latest 1.27 patch, as the release image's golang:1.27 is, not
           # go.mod's minimum: the binaries carry the standard library, and
