@@ -7,6 +7,8 @@ patch version, features included.
 
 ## Unreleased
 
+## 0.3.0 - 2026-12-17
+
 ### Security
 
 - A key files runs only under its own org. Before, a `run_start` or
