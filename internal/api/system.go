@@ -33,8 +33,14 @@ type statusBody struct {
 }
 
 // handleStats serves metrics behind HTTP Basic auth, in Prometheus text
-// exposition format by default or JSON if explicitly requested.
+// exposition format by default or JSON if explicitly requested. With no
+// stats password configured it's off: every request gets 403, since no
+// credentials would help, rather than being served to anyone.
 func (a *API) handleStats(w http.ResponseWriter, r *http.Request) {
+	if a.opts.StatsPassword == "" {
+		writeError(w, http.StatusForbidden, "stats are off: set CINC_COLLECTOR_STATS_PASSWORD (and -stats-user) to turn them on")
+		return
+	}
 	if !a.checkStatsAuth(r) {
 		w.Header().Set("WWW-Authenticate", `Basic realm="cinc-collector"`)
 		writeError(w, http.StatusUnauthorized, "unauthorized")
@@ -55,9 +61,12 @@ func (a *API) handleStats(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(buf.Bytes())
 }
 
+// checkStatsAuth reports whether r carries the configured stats user and
+// password. handleStats has already refused the request if no password is
+// set, so an empty password never matches here.
 func (a *API) checkStatsAuth(r *http.Request) bool {
-	if a.opts.StatsUser == "" && a.opts.StatsPassword == "" {
-		return true // not configured: stats auth disabled, e.g. in dev
+	if a.opts.StatsPassword == "" {
+		return false
 	}
 	user, pass, ok := r.BasicAuth()
 	if !ok {

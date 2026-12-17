@@ -20,9 +20,9 @@ type Options struct {
 	Storage StorageOptions
 
 	// StatsUser and StatsPassword gate GET /_stats with HTTP Basic auth.
-	// If StatsPassword is empty, a random password is generated at startup
-	// and printed once, matching cinc-server-ng's approach: no default
-	// password is ever baked into the binary.
+	// If StatsPassword is empty, /_stats is off and answers every request
+	// with 403: no default password is baked into the binary, and none is
+	// generated and logged.
 	StatsUser     string
 	StatsPassword string
 

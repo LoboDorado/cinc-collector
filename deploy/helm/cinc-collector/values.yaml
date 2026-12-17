@@ -51,8 +51,8 @@ s3:
   requestChecksumCalculation: "" # "when_supported" or "when_required"
   responseChecksumValidation: "" # "when_supported" or "when_required"
 
-# -- GET /_stats (Prometheus text exposition) HTTP Basic auth. Leave both
-# empty to accept the binary's own default behavior for an unset password.
+# -- GET /_stats (Prometheus text exposition) HTTP Basic auth. With no
+# password, /_stats is off and answers 403; set both to turn it on.
 stats:
   user: ""
   password: "" # secret; set here or via existingSecret's CINC_COLLECTOR_STATS_PASSWORD

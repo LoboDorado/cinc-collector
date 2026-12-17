@@ -76,6 +76,9 @@ func run(args []string, out *os.File) error {
 	}
 
 	slog.Info("cinc-collector started", "version", version, "addr", srv.Addr().String())
+	if opts.StatsPassword == "" {
+		slog.Info("stats: GET /_stats is off; set CINC_COLLECTOR_STATS_PASSWORD to turn it on")
+	}
 
 	<-ctx.Done()
 	slog.Info("shutting down")
