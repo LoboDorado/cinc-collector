@@ -128,7 +128,9 @@ func (a *API) handleSearchReports(w http.ResponseWriter, r *http.Request) {
 // up by id in another org is answered as not found. With no key store
 // configured, everything is visible.
 func (a *API) inKeyOrg(r *http.Request, org string) bool {
-	return a.auth == nil || auth.TokenOrg(r.Context()) == org
+	// Org names, not secrets: the key itself was already verified by
+	// auth.Middleware.
+	return a.auth == nil || auth.TokenOrg(r.Context()) == org // nosemgrep: go-timing-attack-string-comparison
 }
 
 func queryLimit(r *http.Request) int {

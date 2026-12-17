@@ -235,7 +235,9 @@ func runToken(args []string) error {
 			}
 			return err
 		}
-		fmt.Printf("created key %q in org %s: %s\n", info.Name, info.Org, token)
+		// Showing the new key once, on the operator's own terminal, is what
+		// `token create` is for; only its hash is stored.
+		fmt.Printf("created key %q in org %s: %s\n", info.Name, info.Org, token) // nosemgrep: go-cleartext-storage
 		fmt.Printf("permissions: %s\n", info.Permissions)
 		if info.ExpiresAt != nil {
 			fmt.Printf("expires: %s\n", info.ExpiresAt.UTC().Format(time.RFC3339))

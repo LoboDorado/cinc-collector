@@ -282,7 +282,10 @@ func safeLink(name, target string) bool {
 	if strings.HasPrefix(target, "/") {
 		return false
 	}
-	_, ok := safePath(path.Join(path.Dir(name), target))
+	// This is the traversal check itself: path.Join only combines two archive
+	// entry names, nothing opens a file here, and safePath refuses any result
+	// that leaves the archive.
+	_, ok := safePath(path.Join(path.Dir(name), target)) // nosemgrep: go-path-traversal
 	return ok
 }
 
