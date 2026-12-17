@@ -5,37 +5,76 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: ubuntu-latest
     services:
       serenedb:
-        image: serenedb/serenedb
+        # Pinned, so a SereneDB release can't change what the tests run
+        # against without a commit.
+        image: serenedb/serenedb:26.12.1@sha256:7e0ab8489f5d71a1e330d156088a4532cc291ebad7ac6f7a25cf93ca05357459
         env:
           POSTGRES_PASSWORD: postgres
         ports:
           - 7890:7890
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false # nothing here pushes with git
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: go.mod
       - run: go build ./...
       - run: go vet ./...
       - name: unit tests
         run: go test ./... -race -cover
+      # Migrate once first, as `make dev-migrate` does locally: go test runs
+      # packages in parallel, and each one migrating a fresh database at the
+      # same moment collides (42P07, 40001). Once it's migrated, each test's
+      # migrate is a no-op.
+      - name: migrate the test database
+        run: go run ./cmd/cinc-collector migrate -db-dsn "postgres://postgres:postgres@localhost:7890/postgres?sslmode=disable"
+      # The same variable turns on the DB-backed tests in internal/store,
+      # internal/api, internal/retention and cmd/cinc-collector. Every test
+      # makes its own org, so they share the one database.
       - name: integration tests (SereneDB)
         env:
           CINC_COLLECTOR_TEST_DB_DSN: postgres://postgres:postgres@localhost:7890/postgres?sslmode=disable
-        run: go test ./internal/store/... -race -cover
+        run: go test ./... -race -cover
+
+  # Known vulnerabilities in what this module calls, in its dependencies and
+  # the standard library: govulncheck reports only the ones the code can
+  # reach. It uses the latest Go 1.27 patch, which the release image and
+  # binaries are built with. A new advisory fails this with no change here.
+  vuln:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false # nothing here pushes with git
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: '1.27'
+          check-latest: true
+      - name: govulncheck
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
 
   lint:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false # nothing here pushes with git
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: go.mod
-      - uses: golangci/golangci-lint-action@v6
+      - name: golangci-lint
+        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
-          version: latest
+          # Pinned so a new linter release cannot turn a green branch red
+          # without a commit. It must be built with a Go at least as new as
+          # go.mod's, or it refuses to run.
+          version: v2.16.0

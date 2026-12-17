@@ -42,6 +42,8 @@ Two paths were considered:
 
 InSpec's report format has no single top-level "status" field for the whole report. `internal/automate.ComplianceReport.Counts()` rolls control-level outcomes up the same way InSpec's own CLI summary does: a control counts as failed if any of its results failed, skipped if every result was skipped, passed otherwise. The report's overall `status` column is then: `failed` if any control failed, `skipped` if every control was skipped and none passed, `passed` otherwise.
 
+> **Changed 2026-12-15 (0.1.5).** A scan that couldn't run had no failed controls, so it was stored as `passed`. Two reports do carry their own status. When InSpec can't run at all, chef-client sends a report it made up (chef/chef's `compliance/runner.rb` `failed_report`), with top-level `"status": "failed"`, a `status_message`, and no profiles. And InSpec marks a profile it couldn't load `"status": "failed"`, running none of its controls. Either now makes the report `failed`. A report is also `skipped` when no control passed and a profile was skipped for another platform. The rule is `ComplianceReport.OverallStatus()`.
+
 ## Search text
 
 The native inverted index (see the datastore design doc) must be declared over real text columns, not JSON paths. `compliance_reports.search_text` is built at ingest time, in Go (`ComplianceReport.SearchText()`), from profile/control titles, descriptions, and failure messages — not computed in SQL — because that keeps the flattening logic in one place, in a language with real test coverage, rather than duplicated across a SQL expression and application code.

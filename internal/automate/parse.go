@@ -72,6 +72,34 @@ func (r *ComplianceReport) Counts() ControlCounts {
 	return c
 }
 
+// OverallStatus is r's status: "failed", "skipped" or "passed".
+//
+// A scan that couldn't run is failed, though no control failed: the report
+// chef-client makes up then is marked failed and has no profiles, and InSpec
+// marks a profile it couldn't load failed and runs none of its controls.
+// Otherwise r is failed if a control failed, skipped if none passed but
+// something was skipped (a control, or a profile for another platform), and
+// passed otherwise.
+func (r *ComplianceReport) OverallStatus() string {
+	c := r.Counts()
+	if r.Status == "failed" || c.Failed > 0 {
+		return "failed"
+	}
+	skipped := c.Skipped > 0
+	for _, p := range r.Profiles {
+		switch p.Status {
+		case "failed":
+			return "failed"
+		case "skipped":
+			skipped = true
+		}
+	}
+	if c.Passed == 0 && skipped {
+		return "skipped"
+	}
+	return "passed"
+}
+
 func controlStatus(c Control) string {
 	if len(c.Results) == 0 {
 		return "skipped"
@@ -92,16 +120,25 @@ func controlStatus(c Control) string {
 }
 
 // SearchText flattens the human-readable text of a report -- profile and
-// control titles/descriptions, and failure messages -- into one string for
+// control titles/descriptions, and failure messages, including why a scan or
+// profile couldn't run -- into one string for
 // SereneDB's inverted index, which is declared over a real text column
 // rather than a JSON path. See docs/specs for why.
 func (r *ComplianceReport) SearchText() string {
 	var b strings.Builder
+	if r.StatusMessage != "" {
+		b.WriteString(r.StatusMessage)
+		b.WriteByte(' ')
+	}
 	for _, profile := range r.Profiles {
 		b.WriteString(profile.Name)
 		b.WriteByte(' ')
 		b.WriteString(profile.Title)
 		b.WriteByte(' ')
+		if profile.StatusMessage != "" {
+			b.WriteString(profile.StatusMessage)
+			b.WriteByte(' ')
+		}
 		for _, control := range profile.Controls {
 			b.WriteString(control.ID)
 			b.WriteByte(' ')

@@ -14,9 +14,15 @@ spec:
       protocol: TCP
   egress:
   - ports:
+    # DNS. Without it, an Egress policy blocks name lookups, so the SereneDB
+    # and S3 hostnames never resolve, unless another policy allows them.
+    - port: 53
+      protocol: UDP
+    - port: 53
+      protocol: TCP
     # SereneDB (Postgres wire protocol) -- see values.yaml's serenedbPort if
-    # your instance listens on something other than 5432.
-    - port: {{ .Values.serenedbPort | default 5432 }}
+    # your instance listens on something other than 7890.
+    - port: {{ .Values.serenedbPort | default 7890 }}
       protocol: TCP
     # S3/S3-compatible profile storage, and any other outbound HTTPS.
     - port: 443

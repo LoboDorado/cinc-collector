@@ -1,48 +1,88 @@
 name: release
 
+# Publish a multi-arch container image when a GitHub Release is published.
+# The image goes to GHCR under the repository owner: ghcr.io/<owner>/cinc-collector.
 on:
   release:
     types: [published]
 
 permissions:
   contents: read
-  packages: write
+  packages: write # push the image to GHCR with GITHUB_TOKEN
+  id-token: write # OIDC token for keyless Sigstore signing of the provenance
+  attestations: write # record the signed attestation in GitHub's store
 
 jobs:
   docker:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false # nothing here pushes with git
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: go.mod
+          # No cache in a release build: the Actions cache is shared across refs,
+          # so a poisoned entry from a lower-trust run would ship in the image.
+          cache: false
       - name: vendor dependencies
         # vendor/ is not committed (see docs/DEVELOPMENT.md); the Dockerfile
         # builds with -mod=vendor so local builds work without network
         # access to a Go module proxy, so it needs to exist before `docker
         # build` runs here too.
         run: go mod vendor
-      - uses: docker/setup-qemu-action@v3
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
+
+      # QEMU + buildx give us the cross-build (arm64) and OCI features.
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - uses: docker/metadata-action@v5
-        id: meta
+
+      # The Dockerfile stamps version metadata in via build args.
+      - name: Capture build date
+        run: echo "BUILD_DATE=$(date -u +%Y-%m-%d)" >> "$GITHUB_ENV"
+
+      # Derive image tags from the release: the semver (e.g. 0.2.0), the major.minor
+      # (0.2), and latest. The leading "v" on the git tag is stripped automatically.
+      - id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
-          images: ghcr.io/${{ github.repository }}
+          images: ghcr.io/${{ github.repository_owner }}/cinc-collector
           tags: |
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
             type=raw,value=latest
-      - uses: docker/build-push-action@v6
+
+      - id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           platforms: linux/amd64,linux/arm64
           push: true
           tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
           build-args: |
-            VERSION=${{ github.ref_name }}
+            VERSION=${{ github.event.release.tag_name }}
             COMMIT=${{ github.sha }}
+            BUILD_DATE=${{ env.BUILD_DATE }}
+          # No layer cache: this publishes the image, and the Actions cache is
+          # shared across refs, so a poisoned entry would ship in the release.
+          no-cache: true
+          # BuildKit attestations attached to the image index: a full provenance
+          # record (mode=max) and an SPDX SBOM, inspectable with
+          # `docker buildx imagetools inspect --format '{{json .SBOM}}' <ref>`.
+          provenance: mode=max
+          sbom: true
+
+      # A second, Sigstore-signed SLSA provenance attestation recorded in GitHub's
+      # transparency log and pushed alongside the image. Verify with:
+      #   gh attestation verify oci://ghcr.io/<owner>/cinc-collector:<tag> --owner <owner>
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ghcr.io/${{ github.repository_owner }}/cinc-collector
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true

@@ -2,7 +2,10 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -12,17 +15,7 @@ import (
 )
 
 func (a *API) registerIngestRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("POST /data-collector/v0", a.requireAuth(a.handleIngest))
-}
-
-// requireAuth wraps next with bearer-token auth, or runs it unauthenticated
-// if no token store was configured (e.g. in tests exercising a single
-// handler directly).
-func (a *API) requireAuth(next http.HandlerFunc) http.HandlerFunc {
-	if a.auth == nil {
-		return next
-	}
-	return a.auth.Require(next)
+	mux.HandleFunc("POST /data-collector/v0", a.require(auth.ReportsWrite, a.handleIngest))
 }
 
 // handleIngest accepts a Chef Automate data-collector message: a
@@ -42,20 +35,74 @@ func (a *API) handleIngest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	var kindName string
 	switch kind {
 	case automate.KindRunStart:
-		err = a.ingestRunStart(r, raw)
+		kindName, err = "run_start", a.ingestRunStart(r, raw)
 	case automate.KindRunConverge:
-		err = a.ingestRunConverge(r, raw)
+		kindName, err = "run_converge", a.ingestRunConverge(r, raw)
 	case automate.KindComplianceReport:
-		err = a.ingestComplianceReport(r, raw)
+		kindName, err = "inspec_report", a.ingestComplianceReport(r, raw)
+	}
+	var wrongOrg *wrongOrgError
+	switch {
+	case errors.As(err, &wrongOrg):
+		// A misconfigured client, or a key used where it shouldn't be: worth
+		// a line either way. It names the key, never its value.
+		slog.Warn("ingest: refused a run for another org", "kind", kindName, "key", requestKeyName(r), "key_org", wrongOrg.keyOrg, "named_org", wrongOrg.named)
+		writeError(w, http.StatusForbidden, wrongOrg.Error())
+		return
+	case errors.Is(err, store.ErrOtherOrg):
+		slog.Warn("ingest: refused a run whose id another org holds", "kind", kindName, "key", requestKeyName(r))
+		writeError(w, http.StatusConflict, "this run id belongs to another org")
+		return
 	}
 	if err != nil {
+		// The client only ever sees "failed to store message", so this log
+		// line is the one place the real cause (a payload this collector
+		// can't decode, a database error) shows up. Neither carries the
+		// token or the DSN.
+		slog.Error("ingest: failed to store message", "kind", kindName, "error", err)
 		writeError(w, http.StatusInternalServerError, "failed to store message")
 		return
 	}
 
 	writeJSON(w, http.StatusOK, struct{}{})
+}
+
+// wrongOrgError is a run naming an org its key may not file under.
+type wrongOrgError struct{ named, keyOrg string }
+
+func (e *wrongOrgError) Error() string {
+	return fmt.Sprintf("this key files runs only under org %q, not %q", e.keyOrg, e.named)
+}
+
+// runOrg returns the org a run_start or run_converge is filed under: the
+// org it names, or the key's own when it names none. A key may name only
+// its own org, unless it also holds reports:write-any-org, as the one key
+// cinc-server-ng forwards every org's reports with does; anything else is
+// a *wrongOrgError. (Compliance reports name no org, so they always go to
+// the key's.) With no key store configured, the named org is taken as is.
+func (a *API) runOrg(r *http.Request, named string) (string, error) {
+	if a.auth == nil {
+		return named, nil
+	}
+	keyOrg := auth.TokenOrg(r.Context())
+	if named == "" || named == keyOrg || a.allows(r, auth.ReportsAnyOrg, "") {
+		if named == "" {
+			return keyOrg, nil
+		}
+		return named, nil
+	}
+	return "", &wrongOrgError{named: named, keyOrg: keyOrg}
+}
+
+// requestKeyName returns the request's key's name, for a log line, or "".
+func requestKeyName(r *http.Request) string {
+	if p := auth.PrincipalFrom(r.Context()); p != nil {
+		return p.Name
+	}
+	return ""
 }
 
 func (a *API) ingestRunStart(r *http.Request, raw []byte) error {
@@ -64,9 +111,9 @@ func (a *API) ingestRunStart(r *http.Request, raw []byte) error {
 		return err
 	}
 
-	org := msg.OrganizationName
-	if org == "" {
-		org = auth.TokenOrg(r.Context())
+	org, err := a.runOrg(r, msg.OrganizationName)
+	if err != nil {
+		return err
 	}
 	runID := strOrEmpty(msg.RunID)
 	if runID == "" {
@@ -76,14 +123,49 @@ func (a *API) ingestRunStart(r *http.Request, raw []byte) error {
 		return nil // nothing to key a row by; silently accept, matching a dumb-pipe ingest's tolerance
 	}
 
+	// A started run has no resources yet, so it holds "all" of them: the
+	// pruner trims it, if the org keeps only changed ones, once its
+	// run_converge has stored them, whichever replica or version took that.
+	conv := a.opts.RetentionCache.Converge(r.Context(), org)
 	return a.opts.Runs.Upsert(r.Context(), store.ConvergeRun{
-		RunID:      runID,
-		Org:        org,
-		NodeName:   msg.NodeName,
-		Status:     "started",
-		StartTime:  parseTimeOr(msg.StartTime, time.Now()),
-		RawMessage: raw,
+		RunID:         runID,
+		Org:           org,
+		NodeName:      msg.NodeName,
+		Status:        "started",
+		StartTime:     parseTimeOr(msg.StartTime, time.Now()),
+		ResourcesKept: store.ResourcesAll,
+		RawMessage:    rawToStore(conv, raw),
 	})
+}
+
+// rawToStore returns the raw message to store with a run under conv, an
+// org's settings: raw, or nil when they keep none (raw_messages "none").
+// Ingest reads the settings from an in-memory cache, not the database.
+func rawToStore(conv store.ConvergeRetention, raw []byte) []byte {
+	if conv.RawMessages == store.RawMessagesNone {
+		return nil
+	}
+	return raw
+}
+
+// resourcesToStore returns the resources to store with a run under conv,
+// and what they hold (ConvergeRun.ResourcesKept): all of them, or under
+// converge_runs.resources "changed", only the updated and failed ones. The
+// raw message keeps them all either way.
+func resourcesToStore(conv store.ConvergeRetention, all []automate.Resource) ([]automate.Resource, string) {
+	if conv.Resources != store.ResourcesChanged {
+		return all, store.ResourcesAll
+	}
+	if all == nil {
+		return nil, store.ResourcesChanged
+	}
+	changed := []automate.Resource{}
+	for _, res := range all {
+		if store.ResourceChanged(res.Status) {
+			changed = append(changed, res)
+		}
+	}
+	return changed, store.ResourcesChanged
 }
 
 func (a *API) ingestRunConverge(r *http.Request, raw []byte) error {
@@ -92,9 +174,9 @@ func (a *API) ingestRunConverge(r *http.Request, raw []byte) error {
 		return err
 	}
 
-	org := msg.OrganizationName
-	if org == "" {
-		org = auth.TokenOrg(r.Context())
+	org, err := a.runOrg(r, msg.OrganizationName)
+	if err != nil {
+		return err
 	}
 	runID := strOrEmpty(msg.RunID)
 	if runID == "" {
@@ -104,7 +186,10 @@ func (a *API) ingestRunConverge(r *http.Request, raw []byte) error {
 		return nil
 	}
 
-	resources, err := json.Marshal(msg.Resources)
+	ctx := r.Context()
+	conv := a.opts.RetentionCache.Converge(ctx, org)
+	keep, kept := resourcesToStore(conv, msg.Resources)
+	resources, err := json.Marshal(keep)
 	if err != nil {
 		return err
 	}
@@ -115,7 +200,6 @@ func (a *API) ingestRunConverge(r *http.Request, raw []byte) error {
 		}
 	}
 
-	ctx := r.Context()
 	endTime := parseTimePtr(msg.EndTime)
 	if err := a.opts.Runs.Upsert(ctx, store.ConvergeRun{
 		RunID:                runID,
@@ -128,8 +212,9 @@ func (a *API) ingestRunConverge(r *http.Request, raw []byte) error {
 		UpdatedResourceCount: &msg.UpdatedResourceCount,
 		RunList:              msg.RunList,
 		Resources:            resources,
+		ResourcesKept:        kept,
 		Error:                errJSON,
-		RawMessage:           raw,
+		RawMessage:           rawToStore(conv, raw),
 	}); err != nil {
 		return err
 	}
@@ -173,12 +258,7 @@ func (a *API) ingestComplianceReport(r *http.Request, raw []byte) error {
 		return err
 	}
 	counts := rep.Counts()
-	status := "passed"
-	if counts.Failed > 0 {
-		status = "failed"
-	} else if counts.Passed == 0 && counts.Skipped > 0 {
-		status = "skipped"
-	}
+	status := rep.OverallStatus()
 
 	reportID := rep.ReportUUID
 	endTime := parseTimePtr(&rep.EndTime)

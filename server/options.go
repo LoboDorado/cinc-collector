@@ -32,6 +32,12 @@ type Options struct {
 	ShutdownDelay   time.Duration
 	ShutdownTimeout time.Duration
 
+	// RetentionInterval is how often the retention pruner makes a pass over
+	// every org's saved retention settings, the first about a minute after
+	// Start. 0 turns the pruner off; the cinc-collector binary's default is
+	// an hour.
+	RetentionInterval time.Duration
+
 	// Now, if set, overrides time.Now for testing.
 	Now func() time.Time
 }

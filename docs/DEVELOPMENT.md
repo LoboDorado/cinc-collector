@@ -46,7 +46,7 @@ docker compose -f dev/docker-compose.yml exec serenedb psql -h localhost -p 7890
 There's no admin UI; the CLI is the only way to provision bearer tokens:
 
 ```sh
-go run ./cmd/cinc-collector token create -db-dsn "$DSN" -name my-client -org acme
+go run ./cmd/cinc-collector token create -db-dsn "$DSN" -name my-client -org acme -preset admin
 go run ./cmd/cinc-collector token list -db-dsn "$DSN"
 go run ./cmd/cinc-collector token revoke -db-dsn "$DSN" -name my-client
 ```

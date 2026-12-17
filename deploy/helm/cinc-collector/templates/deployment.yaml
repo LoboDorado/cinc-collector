@@ -71,15 +71,24 @@ spec:
             readOnlyRootFilesystem: true
             capabilities:
               drop: ["ALL"]
-          {{- if eq .Values.profileStorage "local" }}
           volumeMounts:
+            # The root filesystem is read-only, and a profile upload is
+            # buffered to a temp file before it's stored.
+            - name: tmp
+              mountPath: /tmp
+            {{- if eq .Values.profileStorage "local" }}
             - name: profiles
               mountPath: {{ .Values.profileStoragePath | default "/data/profiles" }}
-          {{- end }}
+            {{- end }}
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
-      {{- if eq .Values.profileStorage "local" }}
       volumes:
+        # Uploads are capped at 64 MiB each. A pod whose emptyDir outgrows
+        # its sizeLimit is evicted, so this leaves room for several at once.
+        - name: tmp
+          emptyDir:
+            sizeLimit: 1Gi
+        {{- if eq .Values.profileStorage "local" }}
         # Non-persistent: profile tarballs stored this way are lost on pod
         # restart/reschedule. Fine for a quick try; use profileStorage: s3
         # for anything you want to keep, which is also the only way this
@@ -87,7 +96,7 @@ spec:
         - name: profiles
           emptyDir:
             sizeLimit: 2Gi
-      {{- end }}
+        {{- end }}
       {{- with .Values.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}

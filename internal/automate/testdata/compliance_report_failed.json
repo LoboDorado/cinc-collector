@@ -1,0 +1,23 @@
+{
+  "platform": {"name": "unknown", "release": "unknown"},
+  "profiles": [],
+  "statistics": {"duration": 1.0e-07},
+  "version": "5.24.7",
+  "status": "failed",
+  "status_message": "Don't understand inspec profile in /root/.inspec/cache/0f343b0931126a20f133d67c2b018a3b1d1f4bdd3e2fc8ab9bc6bdc4b3a2e7c1.tar.gz, it doesn't look like a supported profile structure.",
+  "type": "inspec_report",
+  "node_name": "web01.example.com",
+  "end_time": "2026-11-10T12:05:00Z",
+  "node_uuid": "11111111-1111-1111-1111-111111111111",
+  "environment": "production",
+  "roles": [],
+  "recipes": ["base::default"],
+  "report_uuid": "44444444-4444-4444-4444-444444444444",
+  "source_fqdn": "chef.example.com",
+  "organization_name": "acme",
+  "policy_group": null,
+  "policy_name": null,
+  "chef_tags": [],
+  "ipaddress": "10.0.0.5",
+  "fqdn": "web01.example.com"
+}
